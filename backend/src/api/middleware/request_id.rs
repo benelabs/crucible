@@ -54,6 +54,22 @@ pub async fn request_id_middleware(mut request: Request<Body>, next: Next) -> im
 /// Upper bound for error bodies that are buffered to inject the request id.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Helper to check if a Content-Type header value is a JSON media type
+/// (`application/json` or `application/problem+json`), matched exactly after
+/// splitting off any parameters (e.g. `; charset=utf-8`).
+///
+/// A plain `starts_with` check wrongly treats values such as
+/// `application/jsonfoo` as JSON (buffering an error body for no reason) and
+/// misses case variants like `Application/JSON`, which then skip request-id
+/// injection. Splitting on `;` and comparing the media type
+/// case-insensitively avoids both, mirroring the strict Content-Type check in
+/// `middleware/content_type.rs`.
+fn is_json_media_type(value: &str) -> bool {
+    let media_type = value.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+        || media_type.eq_ignore_ascii_case("application/problem+json")
+}
+
 /// For 4xx/5xx JSON responses carrying the shared error shape, fill in the
 /// `request_id` field so clients can correlate the failure. Bodies that are
 /// not JSON objects with `code` and `message` are passed through unchanged.
@@ -63,7 +79,7 @@ async fn inject_request_id(response: Response, request_id: &str) -> Response {
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.starts_with("application/json") || v.starts_with("application/problem+json"))
+        .map(is_json_media_type)
         .unwrap_or(false);
     if !is_error || !is_json {
         return response;
@@ -108,6 +124,28 @@ mod tests {
     use super::*;
     use axum::{routing::get, Router};
     use tower::ServiceExt;
+
+    #[test]
+    fn test_is_json_media_type_matches_json_media_types_exactly() {
+        // Exact matches, with parameters and case variants.
+        assert!(is_json_media_type("application/json"));
+        assert!(is_json_media_type("application/json; charset=utf-8"));
+        assert!(is_json_media_type("APPLICATION/JSON"));
+        assert!(is_json_media_type("Application/Json ; charset=UTF-8"));
+        assert!(is_json_media_type("application/problem+json"));
+        assert!(is_json_media_type("application/problem+json; charset=utf-8"));
+    }
+
+    #[test]
+    fn test_is_json_media_type_rejects_prefix_lookalikes() {
+        // A starts_with check would accept these as JSON.
+        assert!(!is_json_media_type("application/jsonfoo"));
+        assert!(!is_json_media_type("application/json5"));
+        assert!(!is_json_media_type("application/problem+jsonx"));
+        assert!(!is_json_media_type("application/json-patch+json"));
+        assert!(!is_json_media_type("text/plain"));
+        assert!(!is_json_media_type(""));
+    }
 
     #[tokio::test]
     async fn test_request_id_middleware_generates_id() {
@@ -171,5 +209,66 @@ mod tests {
                 .unwrap(),
             existing_id
         );
+    }
+
+    fn error_json_app(content_type: &'static str) -> Router {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        async fn error_handler(content_type: &'static str) -> axum::response::Response {
+            let body = serde_json::json!({"code": "not_found", "message": "missing"});
+            let mut response = (StatusCode::NOT_FOUND, axum::Json(body)).into_response();
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(content_type),
+            );
+            response
+        }
+
+        Router::new()
+            .route(
+                "/error",
+                get(move || error_handler(content_type)),
+            )
+            .layer(axum::middleware::from_fn(request_id_middleware))
+    }
+
+    async fn error_body_with_content_type(content_type: &'static str) -> serde_json::Value {
+        let app = error_json_app(content_type);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/error")
+                    .header("x-request-id", "req-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_request_id_injected_into_error_json_with_exact_content_type() {
+        for ct in [
+            "application/json",
+            "application/json; charset=utf-8",
+            "APPLICATION/JSON",
+        ] {
+            let body = error_body_with_content_type(ct).await;
+            assert_eq!(body["request_id"], "req-123", "content-type {ct}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_request_id_not_injected_for_prefix_lookalike_content_type() {
+        // `application/jsonfoo` is not a JSON media type; the response body
+        // must pass through without the request-id injection buffering it.
+        let body = error_body_with_content_type("application/jsonfoo").await;
+        assert!(body.get("request_id").is_none());
+        assert_eq!(body["code"], "not_found");
     }
 }

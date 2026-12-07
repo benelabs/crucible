@@ -68,10 +68,10 @@ function App() {
       if (data.status === 'success') {
         setAnalyzeResult(data.data);
       } else {
-        setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
+        setAnalyzeResult({ status: 'failed', message: data.message || 'Server analysis error' });
       }
-    } catch (e) {
-      setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
+    } catch (e: any) {
+      setAnalyzeResult({ status: 'failed', message: `Connection error: ${e.message}` });
     } finally {
       setAnalyzing(false);
     }
@@ -335,6 +335,16 @@ function App() {
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">
                 <h3>Vulnerability & Audit Report</h3>
                 {analyzeResult ? (
+                  analyzeResult.status === 'failed' ? (
+                    <div className="audit-output-wrapper">
+                      <div className="audit-metrics-row">
+                        <div className="metric-pill">
+                          Status: <span className="status-text failed">failed</span>
+                        </div>
+                      </div>
+                      <pre className="terminal-log-output" data-testid="analyzer-error">{analyzeResult.message}</pre>
+                    </div>
+                  ) : (
                   <div className="audit-output-wrapper">
                     <div className="audit-metrics-row">
                       <div className="metric-pill">
@@ -360,6 +370,7 @@ function App() {
                       ))}
                     </div>
                   </div>
+                  )
                 ) : (
                   <div className="terminal-empty-state">
                     <Settings size={32} />

@@ -149,6 +149,42 @@ describe('App Component', () => {
     });
   });
 
+  it('shows a failure state when the dependency analysis request fails on the network', async () => {
+    (global.fetch as any).mockRejectedValueOnce(new Error('Network error'));
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-dependencies'));
+
+    fireEvent.click(screen.getByTestId('analyze-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('analyzer-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('analyzer-error').textContent).toContain('Network error');
+    // a failed analysis must never render as a clean scan
+    expect(screen.queryByText(/Vulnerabilities:/)).not.toBeInTheDocument();
+  });
+
+  it('shows a failure state when the dependency analysis returns a non-2xx response', async () => {
+    (global.fetch as any).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ code: 'service_unavailable', message: 'Service temporarily unavailable' })
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-dependencies'));
+
+    fireEvent.click(screen.getByTestId('analyze-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('analyzer-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('analyzer-error').textContent).toContain('Service temporarily unavailable');
+    // a failed analysis must never render as a clean scan
+    expect(screen.queryByText(/Vulnerabilities:/)).not.toBeInTheDocument();
+  });
+
   it('opens the Dependency Graph tab and renders the visualizer', () => {
     render(<App />);
     const graphBtn = screen.getByTestId('tab-graph');

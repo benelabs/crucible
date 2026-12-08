@@ -11,12 +11,34 @@ const BODYLESS_MUTATION_ROUTES: [&str; 2] = ["/api/config/reload", "/api/v1/auth
 
 /// Helper to validate if a Content-Type header string represents `application/json`.
 ///
-/// Splits off any optional parameters (e.g. `; charset=utf-8`) and compares the primary
-/// media type case-insensitively. A plain `starts_with` check would wrongly accept
-/// values such as `application/json5` or `application/json_evil`.
+/// Splits the value into segments on `;` and rejects empty ones, so a stray or
+/// doubled separator (`application/json;;`, `application/json; ;`) is treated as
+/// the malformed value it is instead of being silently skipped. The media type
+/// must be exactly `application/json`, compared case-insensitively per RFC 2045;
+/// a plain `starts_with` check would wrongly accept values such as
+/// `application/json5` or `application/json_evil`. The remaining parameter list
+/// is re-joined and parsed with the `mime` crate, so only well-formed
+/// `key=value` parameters survive: optional whitespace around the media type
+/// and before parameters is tolerated (RFC 7231 OWS), but malformed parameters
+/// fail the parse and the whole value is rejected.
 pub fn is_json_content_type(header_val: &str) -> bool {
-    let media_type = header_val.split(';').next().unwrap_or("").trim();
-    media_type.eq_ignore_ascii_case("application/json")
+    let trimmed = header_val.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = trimmed.split(';').map(|s| s.trim()).collect();
+    // empty segments mean ";;" or "; ;" — a malformed parameter list
+    if segments.len() > 1 && segments.iter().skip(1).any(|s| s.is_empty()) {
+        return false;
+    }
+    if !segments[0].eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    segments
+        .join(";")
+        .parse::<mime::Mime>()
+        .map(|parsed| parsed.type_() == "application" && parsed.subtype() == "json")
+        .unwrap_or(false)
 }
 
 /// Middleware that validates the Content-Type header on mutating requests.
@@ -278,5 +300,27 @@ mod tests {
         assert!(!is_json_content_type("application/xml"));
         assert!(!is_json_content_type("multipart/form-data"));
         assert!(!is_json_content_type(""));
+    }
+
+    #[test]
+    fn test_is_json_content_type_rejects_malformed_parameter_lists() {
+        // #1447: a MIME parser, not string surgery — stray or doubled
+        // separators and empty parameters are malformed values and must
+        // yield 415, not fall through the split as if they were fine
+        assert!(!is_json_content_type("application/json;;"));
+        assert!(!is_json_content_type("application/json; ;"));
+        assert!(!is_json_content_type("application/json;   ;charset=utf-8"));
+        // a segment that is not a key=value parameter fails the mime parse
+        assert!(!is_json_content_type("application/json; charset"));
+    }
+
+    #[test]
+    fn test_is_json_content_type_rejects_suffix_lookalikes() {
+        // #1447 acceptance criteria: the media type must match exactly,
+        // not as a prefix — `application/jsonfoo` is its own (unregistered)
+        // type and must be rejected with 415
+        assert!(!is_json_content_type("application/jsonfoo"));
+        assert!(!is_json_content_type("application/jsonfoo; charset=utf-8"));
+        assert!(!is_json_content_type("APPLICATION/JSONFOO"));
     }
 }

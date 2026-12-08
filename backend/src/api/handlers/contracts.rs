@@ -474,16 +474,30 @@ impl EscrowContract {
 
     pub fn release(env: Env, arbiter: Address) {
         arbiter.require_auth();
-        let current_arbiter: Address = env.storage().instance().get(&Symbol::new(&env, "arbiter")).unwrap();
-        assert!(arbiter == current_arbiter, "unauthorized arbiter");
-        env.storage().instance().set(&Symbol::new(&env, "status"), &Symbol::new(&env, "released"));
+        // Reading the arbiter as an Option and refusing an escrow that was never
+        // created, instead of unwrap()ing and panicking on a missing key (#1386).
+        let current_arbiter: Option<Address> = env.storage().instance().get(&Symbol::new(&env, "arbiter"));
+        match current_arbiter {
+            Some(current) if current == arbiter => {
+                env.storage().instance().set(&Symbol::new(&env, "status"), &Symbol::new(&env, "released"));
+            }
+            Some(_) => panic!("unauthorized arbiter"),
+            None => panic!("escrow not initialized"),
+        }
     }
 
     pub fn refund(env: Env, arbiter: Address) {
         arbiter.require_auth();
-        let current_arbiter: Address = env.storage().instance().get(&Symbol::new(&env, "arbiter")).unwrap();
-        assert!(arbiter == current_arbiter, "unauthorized arbiter");
-        env.storage().instance().set(&Symbol::new(&env, "status"), &Symbol::new(&env, "refunded"));
+        // Same as release: refuse an uninitialized escrow instead of panicking
+        // on a missing storage key (#1386).
+        let current_arbiter: Option<Address> = env.storage().instance().get(&Symbol::new(&env, "arbiter"));
+        match current_arbiter {
+            Some(current) if current == arbiter => {
+                env.storage().instance().set(&Symbol::new(&env, "status"), &Symbol::new(&env, "refunded"));
+            }
+            Some(_) => panic!("unauthorized arbiter"),
+            None => panic!("escrow not initialized"),
+        }
     }
 }"#.to_string(),
         },

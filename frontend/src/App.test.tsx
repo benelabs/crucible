@@ -58,6 +58,18 @@ describe('App Component', () => {
     });
   });
 
+  it('renders exactly one EventListenerDashboard on the events tab', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-events'));
+
+    // Regression test for issue #1400: two adjacent conditionals rendered
+    // the dashboard twice, mounting duplicate feed subscriptions and timers.
+    await waitFor(() => {
+      expect(screen.getAllByTestId('listener-status')).toHaveLength(1);
+      expect(screen.getAllByTestId('event-feed')).toHaveLength(1);
+    });
+  });
+
   it('switches to Challenges tab', async () => {
     render(<App />);
     const challengesBtn = screen.getByTestId('tab-challenges');

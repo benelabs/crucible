@@ -1,3 +1,9 @@
+## [1.37.3](https://github.com/benelabs/crucible/compare/v1.37.2...v1.37.3) (2026-12-15)
+
+### Bug Fixes
+
+* add options protocol and stabilize backend paths ([6dd882e](https://github.com/benelabs/crucible/commit/6dd882e3b8696ee07f91dfb4b991ed831df4335e))
+
 ## [1.37.2](https://github.com/benelabs/crucible/compare/v1.37.1...v1.37.2) (2026-11-26)
 
 ### Bug Fixes

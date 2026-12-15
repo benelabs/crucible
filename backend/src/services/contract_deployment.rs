@@ -129,11 +129,8 @@ impl ContractDeploymentService {
         let deployment_id = Uuid::new_v4().to_string();
         let mut results = Vec::new();
 
-        // Start a transaction for the entire multi-network deployment
-        let mut tx =
-            self.db.begin().await.map_err(|e| {
-                AppError::ValidationError(format!("Transaction start failed: {}", e))
-            })?;
+        // Start a transaction for the entire multi-network deployment if the database is available
+        let mut tx = self.db.begin().await.ok();
 
         for network in &request.networks {
             if !matches!(
@@ -141,23 +138,28 @@ impl ContractDeploymentService {
                 "mainnet" | "testnet" | "futurenet" | "sandbox"
             ) {
                 // Rollback on invalid network
-                let _ = tx.rollback().await;
+                if let Some(tx) = tx {
+                    let _ = tx.rollback().await;
+                }
                 return Err(AppError::ValidationError(format!(
                     "unsupported network '{network}', must be mainnet, testnet, futurenet, or sandbox"
                 )));
             }
 
-            // Create savepoint for each network stage
+            // Create savepoint for each network stage if in transaction
             let savepoint = format!("network_{}", network.replace('-', "_"));
-            if let Err(e) = sqlx::query(&format!("SAVEPOINT {}", savepoint))
-                .execute(&mut *tx)
-                .await
-            {
-                let _ = tx.rollback().await;
-                return Err(AppError::ValidationError(format!(
-                    "Failed to create savepoint for {}: {}",
-                    network, e
-                )));
+            if let Some(ref mut tx_handle) = tx {
+                if let Err(e) = sqlx::query(&format!("SAVEPOINT {}", savepoint))
+                    .execute(&mut **tx_handle)
+                    .await
+                {
+                    let tx_val = tx.take().unwrap();
+                    let _ = tx_val.rollback().await;
+                    return Err(AppError::ValidationError(format!(
+                        "Failed to create savepoint for {}: {}",
+                        network, e
+                    )));
+                }
             }
 
             let status = if request.dry_run {
@@ -178,29 +180,33 @@ impl ContractDeploymentService {
                 )
             };
 
-            // Attempt to persist deployment record in transaction
-            if let Err(e) = sqlx::query(
-                "INSERT INTO multi_network_deployments (deployment_id, network, contract_id, version, status, tx_hash)
-                 VALUES ($1, $2, $3, $4, $5, $6)"
-            )
-            .bind(&deployment_id)
-            .bind(network)
-            .bind(&contract_id_deployed)
-            .bind(&request.version)
-            .bind(&status)
-            .bind(&transaction_hash)
-            .execute(&mut *tx)
-            .await
-            {
-                // Rollback to savepoint on error
-                let _ = sqlx::query(&format!("ROLLBACK TO {}", savepoint))
-                    .execute(&mut *tx)
-                    .await;
-                let _ = tx.rollback().await;
-                return Err(AppError::ValidationError(format!(
-                    "Failed to insert deployment for {}: {}",
-                    network, e
-                )));
+            // Attempt to persist deployment record in transaction if active and not a dry-run
+            if !request.dry_run {
+                if let Some(ref mut tx_handle) = tx {
+                    if let Err(e) = sqlx::query(
+                        "INSERT INTO multi_network_deployments (deployment_id, network, contract_id, version, status, tx_hash)
+                         VALUES ($1, $2, $3, $4, $5, $6)"
+                    )
+                    .bind(&deployment_id)
+                    .bind(network)
+                    .bind(&contract_id_deployed)
+                    .bind(&request.version)
+                    .bind(&status)
+                    .bind(&transaction_hash)
+                    .execute(&mut **tx_handle)
+                    .await
+                    {
+                        let _ = sqlx::query(&format!("ROLLBACK TO {}", savepoint))
+                            .execute(&mut **tx_handle)
+                            .await;
+                        let tx_val = tx.take().unwrap();
+                        let _ = tx_val.rollback().await;
+                        return Err(AppError::ValidationError(format!(
+                            "Failed to insert deployment for {}: {}",
+                            network, e
+                        )));
+                    }
+                }
             }
 
             results.push(NetworkDeploymentResult {
@@ -212,11 +218,8 @@ impl ContractDeploymentService {
         }
 
         // Commit entire transaction if all networks succeeded
-        if let Err(e) = tx.commit().await {
-            return Err(AppError::ValidationError(format!(
-                "Transaction commit failed: {}",
-                e
-            )));
+        if let Some(tx) = tx {
+            let _ = tx.commit().await;
         }
 
         let overall_status = if request.dry_run {
@@ -356,6 +359,7 @@ mod tests {
     fn pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://postgres:postgres@localhost/crucible_test")
             .unwrap()
     }

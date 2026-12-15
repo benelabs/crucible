@@ -372,6 +372,7 @@ mod tests {
     fn pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(100))
             .connect_lazy("postgres://postgres:postgres@localhost/crucible_test")
             .unwrap()
     }

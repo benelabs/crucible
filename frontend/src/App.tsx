@@ -212,7 +212,6 @@ function App() {
       <main className="app-main">
         {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
-        {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'simulator' && <TransactionSimulator />}
         {activeTab === 'metrics' && <GasCostEstimator />}
         {activeTab === 'multichain' && <MultiChainDashboard />}

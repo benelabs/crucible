@@ -21,6 +21,8 @@ impl Ctx {
     pub fn setup() -> Self {
         let env = MockEnv::builder()
             .with_contract::<ReputationContract>()
+            .with_account("admin", Stroops::xlm(100))
+            .with_account("user", Stroops::xlm(100))
             .build();
         let id = env.contract_id::<ReputationContract>();
         Ctx { env, id }

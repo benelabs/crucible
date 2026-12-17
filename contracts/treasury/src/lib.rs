@@ -53,6 +53,8 @@ pub enum ContractError {
     UnknownPendingOp = 11,
     WithdrawalCancelled = 12,
     TimelockNotElapsed = 13,
+    /// A balance, fee or repayment amount would overflow `i128`.
+    Overflow = 14,
 }
 
 #[contracttype]
@@ -152,6 +154,12 @@ impl Treasury {
             .publish((symbol_short!("guardian"),), guardian);
     }
 
+    /// `a + b` on a money path; panics with [`ContractError::Overflow`] instead of wrapping.
+    fn add_or_overflow(env: &Env, a: i128, b: i128) -> i128 {
+        a.checked_add(b)
+            .unwrap_or_else(|| panic_with_error!(env, ContractError::Overflow))
+    }
+
     fn is_admin(env: &Env, caller: &Address) -> bool {
         let admins: Vec<Address> = env.storage().instance().get(&DataKey::Admins).unwrap();
         admins.iter().any(|a| a == *caller)
@@ -206,7 +214,7 @@ impl Treasury {
         let treasury_addr = env.current_contract_address();
         let key = (treasury_addr.clone(), token.clone());
         let current = balances.get(key.clone()).unwrap_or(0);
-        let new_balance = current + amount;
+        let new_balance = Self::add_or_overflow(&env, current, amount);
         if new_balance < 0 {
             panic_with_error!(&env, ContractError::InsufficientBalance);
         }
@@ -340,7 +348,9 @@ impl Treasury {
             .unwrap_or(DEFAULT_TIMELOCK_THRESHOLD);
 
         // Reserve / debit accounting up front for both paths.
-        let new_balance = current - amount;
+        let new_balance = current
+            .checked_sub(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::Overflow));
         balances.set(key, new_balance);
         env.storage().instance().set(&DataKey::Balances, &balances);
 
@@ -455,7 +465,7 @@ impl Treasury {
             env.storage().instance().get(&DataKey::Balances).unwrap();
         let key = (treasury_addr, op.token.clone());
         let current = balances.get(key.clone()).unwrap_or(0);
-        balances.set(key, current + op.amount);
+        balances.set(key, Self::add_or_overflow(&env, current, op.amount));
         env.storage().instance().set(&DataKey::Balances, &balances);
 
         env.events()
@@ -507,15 +517,17 @@ impl Treasury {
         if fee == 0 {
             fee = 1;
         }
+        // Compute both totals before any transfer so an overflow aborts cleanly.
+        let repayment = Self::add_or_overflow(&env, amount, fee);
+        let new_balance = Self::add_or_overflow(&env, current, fee);
 
         // Transfer funds from treasury to borrower
         token::Client::new(&env, &token).transfer(&treasury_addr, &borrower, &amount);
 
         // Repay funds + fee from borrower back to treasury
-        token::Client::new(&env, &token).transfer(&borrower, &treasury_addr, &(amount + fee));
+        token::Client::new(&env, &token).transfer(&borrower, &treasury_addr, &repayment);
 
         // Update internal accounting with collected fee
-        let new_balance = current + fee;
         balances.set(key.clone(), new_balance);
         env.storage().instance().set(&DataKey::Balances, &balances);
 

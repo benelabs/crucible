@@ -1630,17 +1630,61 @@ impl MockEnv {
         self.dry_run(f)
     }
 
-    /// Creates a fully independent copy of this environment.
+    /// Copies this environment's **crucible-side registries** while continuing
+    /// to share the **same Soroban ledger**.
     ///
-    /// Unlike [`Clone`], `fork` deep-copies the shared [`Rc`]`<`[`RefCell`]`<...>>`
-    /// fields so that mutations in the fork are **not** visible in the original
-    /// (and vice versa).
+    /// `fork` is *not* an isolated copy of the world. Read this before relying
+    /// on it for test isolation.
     ///
-    /// The underlying [`Env`] is also cloned. In Soroban's test environment, this
-    /// creates a new handle that shares state with the original — there is no
-    /// built-in way to fully isolate ledger state in the Soroban SDK test utils.
-    /// Use `fork` when you want independent account/contract registries while
-    /// working within the same Soroban ledger.
+    /// # Independent after the fork
+    ///
+    /// These `MockEnv` fields are deep-copied, so later changes on one side are
+    /// not seen by the other:
+    ///
+    /// - the account name → address registry ([`register_account`](Self::register_account)),
+    /// - the contract type → address registry ([`register_contract`](Self::register_contract)),
+    /// - registered tokens and the XLM token address,
+    /// - the deterministic PRNG state and unnamed-account counter,
+    /// - the crypto and error registries,
+    /// - the checkpoint stack (a fork starts with none of its parent's
+    ///   checkpoints, and a parent's checkpoint id cannot be redeemed in the
+    ///   fork).
+    ///
+    /// # Shared with the original
+    ///
+    /// The underlying Soroban [`Env`] is cloned by handle, and Soroban's test
+    /// utilities offer no way to copy a host's ledger. Both environments
+    /// therefore drive the **same host**, and everything stored there is shared:
+    ///
+    /// - ledger timestamp and sequence number (advancing time in one advances
+    ///   it in the other),
+    /// - contract instance, persistent and temporary storage,
+    /// - token balances and allowances,
+    /// - deployed contract code and the emitted-event log,
+    /// - auth mocking state and the cost budget.
+    ///
+    /// Use `fork` when you want separate *names* for accounts and contracts
+    /// over one ledger. For "try something, then undo it" on the ledger, use
+    /// [`checkpoint`](Self::checkpoint) / [`rollback_to`](Self::rollback_to) or
+    /// [`speculate`](Self::speculate). For fully isolated state, build a new
+    /// environment with [`MockEnv::builder`].
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use crucible::env::Duration;
+    /// use crucible::MockEnv;
+    ///
+    /// let env = MockEnv::default();
+    /// let forked = env.fork();
+    ///
+    /// // The ledger is shared: moving the clock in the fork moves it in the
+    /// // original too.
+    /// let before = env.timestamp();
+    /// forked.advance_time(Duration::hours(1));
+    /// assert_eq!(env.timestamp(), before + 3_600);
+    /// assert_eq!(env.timestamp(), forked.timestamp());
+    /// ```
     pub fn fork(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -2891,6 +2935,51 @@ mod extra_tests {
 
         env.track_costs = false;
         assert!(env2.track_costs);
+    }
+
+    // Issue #1465: `fork` shares the Soroban ledger with its parent. These
+    // tests pin that down so the docs cannot drift back to "fully independent".
+
+    #[test]
+    fn test_fork_shares_ledger_timestamp_both_ways() {
+        let env = MockEnv::default();
+        let forked = env.fork();
+        let start = env.timestamp();
+
+        forked.advance_time(Duration::minutes(10));
+        assert_eq!(env.timestamp(), start + 600);
+
+        env.advance_time(Duration::seconds(5));
+        assert_eq!(forked.timestamp(), start + 605);
+    }
+
+    #[test]
+    fn test_fork_shares_ledger_sequence() {
+        let env = MockEnv::default();
+        let forked = env.fork();
+        let start = env.ledger_sequence();
+
+        forked.advance_ledgers(3);
+        assert_eq!(env.ledger_sequence(), start + 3);
+        assert_eq!(forked.ledger_sequence(), env.ledger_sequence());
+    }
+
+    #[test]
+    fn test_fork_shares_balances_but_not_account_names() {
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::xlm(100))
+            .build();
+        let forked = env.fork();
+
+        // Same address, same on-ledger balance, seen from both sides.
+        let alice = env.account("alice");
+        let forked_alice = forked.account("alice");
+        assert_eq!(alice.address(), forked_alice.address());
+        assert_eq!(forked_alice.xlm_balance(), alice.xlm_balance());
+
+        // Names registered after the fork stay on their own side.
+        forked.register_account("carol", Address::generate(&env.inner));
+        assert!(!env.accounts.borrow().contains_key("carol"));
     }
 
     #[test]

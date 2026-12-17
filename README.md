@@ -840,6 +840,11 @@ Checkpoints nest. Rolling back to an outer checkpoint invalidates the inner
 ones rather than silently accepting a stale id, and ids are rejected outright by
 any other environment — including a `fork()`.
 
+> **Note on `fork()`:** a fork copies crucible's account, contract and token
+> *registries*, but it drives the **same Soroban ledger** as its parent —
+> timestamps, storage, balances and events are shared. Use checkpoints for
+> undoable ledger changes, or a fresh `MockEnv` for full isolation.
+
 ---
 
 ### Property-Based Fuzzing

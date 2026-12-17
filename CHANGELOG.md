@@ -1,3 +1,9 @@
+## [1.37.4](https://github.com/benelabs/crucible/compare/v1.37.3...v1.37.4) (2026-12-17)
+
+### Bug Fixes
+
+* **contracts:** use checked arithmetic for treasury balances, fees and repayments ([#1563](https://github.com/benelabs/crucible/issues/1563)) ([9bd6392](https://github.com/benelabs/crucible/commit/9bd63928c169176f1ded0c60829b577490ae72dd)), closes [#1478](https://github.com/benelabs/crucible/issues/1478)
+
 ## [1.37.3](https://github.com/benelabs/crucible/compare/v1.37.2...v1.37.3) (2026-12-15)
 
 ### Bug Fixes

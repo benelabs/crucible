@@ -281,3 +281,55 @@ fn test_guardian_can_cancel_queued_withdrawal() {
     let exec = client.try_execute_withdrawal(&op_id);
     assert!(exec.is_err());
 }
+
+// ─── Overflow boundaries (#1478) ─────────────────────────────────────────────
+
+#[test]
+fn test_flash_loan_repayment_overflow_is_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (treasury_id, admin1, _admin2) = deploy_treasury(&env);
+    let client = treasury::TreasuryClient::new(&env, &treasury_id);
+    let (token_addr, _) = create_token(&env);
+    token::StellarAssetClient::new(&env, &token_addr).mint(&admin1, &i128::MAX);
+    client.deposit(&admin1, &token_addr, &i128::MAX);
+
+    // amount + fee exceeds i128::MAX: must fail before any transfer, not wrap.
+    let borrower = Address::generate(&env);
+    let res = client.try_flash_loan(&borrower, &token_addr, &i128::MAX);
+    assert_eq!(res, Err(Ok(treasury::ContractError::Overflow)));
+    assert_eq!(client.balance_of(&treasury_id, &token_addr), i128::MAX);
+}
+
+#[test]
+fn test_withdraw_balance_underflow_is_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (treasury_id, admin1, admin2) = deploy_treasury(&env);
+    let client = treasury::TreasuryClient::new(&env, &treasury_id);
+    let (token_addr, _) = create_token(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(admin1.clone());
+    signers.push_back(admin2.clone());
+
+    // 0 - i128::MIN does not fit in i128; the debit must not wrap.
+    let res = client.try_withdraw(&admin1, &token_addr, &i128::MIN, &signers);
+    assert_eq!(res, Err(Ok(treasury::ContractError::Overflow)));
+    assert_eq!(client.balance_of(&treasury_id, &token_addr), 0);
+}
+
+#[test]
+fn test_deposit_up_to_i128_max_is_accepted() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (treasury_id, admin1, _admin2) = deploy_treasury(&env);
+    let client = treasury::TreasuryClient::new(&env, &treasury_id);
+    let (token_addr, _) = create_token(&env);
+    token::StellarAssetClient::new(&env, &token_addr).mint(&admin1, &i128::MAX);
+
+    client.deposit(&admin1, &token_addr, &i128::MAX);
+    assert_eq!(client.balance_of(&treasury_id, &token_addr), i128::MAX);
+}

@@ -586,7 +586,7 @@ let env = MockEnv::builder()
     .track_costs()   // required for cost tracking
     .build();
 
-let cost = env.measure(|| {
+let (cost, result) = env.measure(|| {
     client.heavy_computation(&large_input)
 });
 
@@ -596,9 +596,10 @@ assert!(cost.memory_bytes() < 1_024 * 100, "contract uses too much memory");
 
 // Print a human-readable cost summary in CI output
 println!("{}", cost.report());
+// `result` is the value returned by the contract call (or its `Result`).
 ```
 
-The `CostReport` returned by `env.measure()` contains:
+The first element returned by `env.measure()` is a `CostReport` containing:
 
 | Field | Type | Description |
 |---|---|---|
@@ -913,7 +914,7 @@ snapshot JSON file per generated input.
 
 ```rust
 // Measure cost of a closure
-let cost: CostReport = env.measure(|| client.call());
+let (cost, result) = env.measure(|| client.call());
 
 cost.instructions()   -> u64
 cost.memory_bytes()   -> u64

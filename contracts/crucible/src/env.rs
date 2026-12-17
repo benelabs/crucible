@@ -1389,8 +1389,12 @@ impl MockEnv {
         self.track_costs
     }
 
-    /// Measure the execution cost of a contract call.
-    pub fn measure<F, T>(&self, f: F) -> CostReport
+    /// Measure the execution cost of a contract call and return its result.
+    ///
+    /// The closure's return value is preserved, including `Result::Err` values.
+    /// Soroban resets invocation metering for top-level contract calls; this
+    /// method does not reset or replace the shared budget.
+    pub fn measure<F, T>(&self, f: F) -> (CostReport, T)
     where
         F: FnOnce() -> T,
     {
@@ -1398,26 +1402,28 @@ impl MockEnv {
             panic!("MockEnv::measure() requires track_costs() to be enabled during environment construction");
         }
 
-        let mut budget = self.inner.budget();
-        budget.reset_default();
-        let _result = f();
-        let fee = self.inner.cost_estimate().fee();
-        let fee_estimate = crate::cost::FeeEstimate {
-            total: fee.total,
-            instructions: fee.instructions,
-            disk_read_entries: fee.disk_read_entries,
-            write_entries: fee.write_entries,
-            disk_read_bytes: fee.disk_read_bytes,
-            write_bytes: fee.write_bytes,
-            contract_events: fee.contract_events,
-            persistent_entry_rent: fee.persistent_entry_rent,
-            temporary_entry_rent: fee.temporary_entry_rent,
+        let result = f();
+        let budget = self.inner.cost_estimate().budget();
+        let instructions = budget.cpu_instruction_cost();
+        let memory = budget.memory_bytes_cost();
+        let report = if self.inner.host().get_last_invocation_resources().is_some() {
+            let fee = self.inner.cost_estimate().fee();
+            let fee_estimate = crate::cost::FeeEstimate {
+                total: fee.total,
+                instructions: fee.instructions,
+                disk_read_entries: fee.disk_read_entries,
+                write_entries: fee.write_entries,
+                disk_read_bytes: fee.disk_read_bytes,
+                write_bytes: fee.write_bytes,
+                contract_events: fee.contract_events,
+                persistent_entry_rent: fee.persistent_entry_rent,
+                temporary_entry_rent: fee.temporary_entry_rent,
+            };
+            CostReport::new_with_fee_estimate(instructions, memory, fee_estimate.total as i128)
+        } else {
+            CostReport::new(instructions, memory)
         };
-        CostReport::new_with_fee_estimate(
-            budget.cpu_instruction_cost(),
-            budget.memory_bytes_cost(),
-            fee_estimate.total as i128,
-        )
+        (report, result)
     }
 
     /// Run a contract call once and capture its dry-run estimate, without
@@ -2888,6 +2894,59 @@ mod extra_tests {
                 .set(&soroban_sdk::symbol_short!("val"), &new_val);
             new_val
         }
+    }
+
+    fn tracked_env() -> MockEnv {
+        MockEnv::builder().track_costs().build()
+    }
+
+    #[test]
+    fn measure_returns_closure_value() {
+        let env = tracked_env();
+
+        let (_, result) = env.measure(|| 42_u32);
+
+        assert_eq!(result, 42);
+    }
+
+    #[test]
+    fn measure_returns_closure_error() {
+        let env = tracked_env();
+
+        let (_, result) = env.measure(|| Err::<(), _>("measured failure"));
+
+        assert_eq!(result, Err("measured failure"));
+    }
+
+    #[test]
+    fn measure_preserves_outer_budget_limits() {
+        let env = tracked_env();
+        env.inner.cost_estimate().budget().reset_limits(1, 1);
+        let cpu_remaining_before = env
+            .inner
+            .host()
+            .with_budget(|budget| budget.get_cpu_insns_remaining())
+            .unwrap();
+        let memory_remaining_before = env
+            .inner
+            .host()
+            .with_budget(|budget| budget.get_mem_bytes_remaining())
+            .unwrap();
+
+        let _ = env.measure(|| 42_u32);
+
+        let cpu_remaining_after = env
+            .inner
+            .host()
+            .with_budget(|budget| budget.get_cpu_insns_remaining())
+            .unwrap();
+        let memory_remaining_after = env
+            .inner
+            .host()
+            .with_budget(|budget| budget.get_mem_bytes_remaining())
+            .unwrap();
+        assert_eq!(cpu_remaining_after, cpu_remaining_before);
+        assert_eq!(memory_remaining_after, memory_remaining_before);
     }
 
     #[test]

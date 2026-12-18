@@ -24,12 +24,22 @@ enum DataKey {
     NextId,
     /// Deposit(id)
     Deposit(u64),
+    /// Reentrancy mutex lock flag held while an external transfer is in flight.
+    ReentrancyLock,
 }
 
-/// A time-locked vault.
+/// A time-locked vault protected by a storage-backed reentrancy guard.
 ///
-/// Owners deposit tokens along with a future `unlock_time`.  Funds cannot be
-/// retrieved until the ledger timestamp has passed that threshold.
+/// ## Reentrancy Guard Pattern
+///
+/// External token transfers (`token::Client::transfer`) can invoke receiver
+/// hooks or custom token contracts that attempt to re-enter [`Vault::withdraw`]
+/// before the state update completes. To prevent double-withdrawal attacks:
+///
+/// 1. Acquire the mutex via [`Vault::acquire_reentrancy_lock`] at entry.
+/// 2. Apply state changes before external calls (Checks-Effects-Interactions).
+/// 3. Release the mutex via [`Vault::release_reentrancy_lock`] once the external
+///    interaction completes.
 #[contract]
 #[derive(Default)]
 pub struct Vault;
@@ -75,8 +85,11 @@ impl Vault {
 
     /// Withdraw locked funds once `unlock_time` has passed.
     ///
-    /// Only the original owner may call this.
+    /// Only the original owner may call this. Protected by a reentrancy mutex
+    /// lock so nested reentrant invocations revert immediately.
     pub fn withdraw(env: Env, id: u64) {
+        Self::acquire_reentrancy_lock(&env);
+
         let mut dep: Deposit = env
             .storage()
             .instance()
@@ -102,6 +115,38 @@ impl Vault {
 
         env.events()
             .publish((symbol_short!("withdraw"),), (id, dep.owner, dep.amount));
+
+        Self::release_reentrancy_lock(&env);
+    }
+
+    /// Acquires the reentrancy mutex lock, panicking if already locked.
+    pub fn acquire_reentrancy_lock(env: &Env) {
+        let locked: bool = env
+            .storage()
+            .temporary()
+            .get(&DataKey::ReentrancyLock)
+            .unwrap_or(false);
+        if locked {
+            panic!("reentrancy guard: lock already acquired");
+        }
+        env.storage()
+            .temporary()
+            .set(&DataKey::ReentrancyLock, &true);
+    }
+
+    /// Releases the reentrancy mutex lock.
+    pub fn release_reentrancy_lock(env: &Env) {
+        env.storage()
+            .temporary()
+            .remove(&DataKey::ReentrancyLock);
+    }
+
+    /// Returns whether the reentrancy mutex lock is currently held.
+    pub fn is_locked(env: Env) -> bool {
+        env.storage()
+            .temporary()
+            .get(&DataKey::ReentrancyLock)
+            .unwrap_or(false)
     }
 
     /// Return the deposit record for the given ID.

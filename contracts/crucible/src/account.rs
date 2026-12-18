@@ -61,6 +61,16 @@ impl AccountHandle {
     pub fn token_balance(&self, token: &MockToken) -> i128 {
         token.balance(&self.address)
     }
+
+    /// Returns this account's current sequential transaction nonce.
+    pub fn nonce(&self) -> u64 {
+        self.mock_env.account_nonce(&self.address)
+    }
+
+    /// Returns this account's current nonce and advances it by `1`.
+    pub fn next_nonce(&self) -> u64 {
+        self.mock_env.next_nonce(&self.address)
+    }
 }
 
 impl core::ops::Deref for AccountHandle {

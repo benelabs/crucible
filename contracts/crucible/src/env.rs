@@ -3163,6 +3163,19 @@ mod time_advance_tests {
     }
 
     #[test]
+    fn advance_time_advances_timestamp_across_durations() {
+        let env = MockEnv::builder().at_timestamp(1_700_000_000).at_sequence(42).build();
+
+        env.advance_time(Duration::hours(2));
+        assert_eq!(env.timestamp(), 1_700_007_200);
+        assert_eq!(env.ledger_sequence(), 42);
+
+        env.advance_time(Duration::days(3));
+        assert_eq!(env.timestamp(), 1_700_007_200 + 3 * 86_400);
+        assert_eq!(env.ledger_sequence(), 42);
+    }
+
+    #[test]
     fn advance_sequence_zero_is_noop() {
         let env = MockEnv::builder().build();
         let initial_seq = env.ledger_sequence();

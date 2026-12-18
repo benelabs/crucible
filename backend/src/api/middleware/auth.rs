@@ -107,6 +107,29 @@ pub(crate) struct JwtClaims {
     pub(crate) aud: Option<String>,
 }
 
+/// Versioned service API key entry supporting zero-downtime rotation and expiry.
+#[derive(Clone, Debug)]
+pub struct ServiceApiKey {
+    /// Key version / identifier (e.g. `"v1"`, `"v2"`).
+    pub id: String,
+    /// Raw API key secret.
+    pub secret: String,
+    /// Principal authenticated by this key.
+    pub principal: Principal,
+    /// Optional Unix timestamp (seconds) after which this key is invalid.
+    pub expires_at_unix: Option<u64>,
+    /// Whether this key has been explicitly revoked.
+    pub revoked: bool,
+}
+
+/// Reason a versioned API key was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiKeyError {
+    NotFound,
+    Expired,
+    Revoked,
+}
+
 /// Registry mapping bearer tokens to the principals they authenticate, plus
 /// optional JWT verification / Redis revocation state.
 ///
@@ -115,6 +138,8 @@ pub(crate) struct JwtClaims {
 #[derive(Clone, Default)]
 pub struct AdminAuthState {
     tokens: HashMap<String, Principal>,
+    /// Versioned service API keys supporting rotation and expiry.
+    service_keys: Vec<ServiceApiKey>,
     /// HS256 secret used to verify JWT bearer tokens. When unset, only the
     /// static token registry is consulted.
     jwt_secret: Option<String>,
@@ -212,6 +237,26 @@ impl AdminAuthState {
             }
         }
 
+        if let Ok(raw_keys) = std::env::var("SERVICE_API_KEYS") {
+            // Format: `v2:secret2,v1:secret1@1893456000` (comma-separated, optional `@unix_expiry`)
+            for entry in raw_keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some((id, rest)) = entry.split_once(':') {
+                    let (secret, expires_at_unix) = match rest.split_once('@') {
+                        Some((sec, exp)) => (sec.trim(), exp.trim().parse::<u64>().ok()),
+                        None => (rest.trim(), None),
+                    };
+                    if !id.trim().is_empty() && !secret.is_empty() {
+                        state.insert_versioned_api_key(
+                            id.trim(),
+                            secret,
+                            Principal::admin(-3, "service-api-key"),
+                            expires_at_unix,
+                        );
+                    }
+                }
+            }
+        }
+
         if let Ok(secret) = std::env::var("JWT_SECRET") {
             state = state.with_jwt_secret(secret);
         }
@@ -239,6 +284,90 @@ impl AdminAuthState {
     /// Register a token → principal mapping.
     pub fn insert_token(&mut self, token: impl Into<String>, principal: Principal) {
         self.tokens.insert(token.into(), principal);
+    }
+
+    /// Register a versioned service API key with optional expiration timestamp.
+    pub fn insert_versioned_api_key(
+        &mut self,
+        id: impl Into<String>,
+        secret: impl Into<String>,
+        principal: Principal,
+        expires_at_unix: Option<u64>,
+    ) {
+        let id = id.into();
+        self.service_keys.retain(|k| k.id != id);
+        self.service_keys.push(ServiceApiKey {
+            id,
+            secret: secret.into(),
+            principal,
+            expires_at_unix,
+            revoked: false,
+        });
+    }
+
+    /// Rotates service API keys for `principal.address` by setting an expiration
+    /// grace period on existing active keys and installing `new_id` / `new_secret`.
+    pub fn rotate_api_key(
+        &mut self,
+        new_id: impl Into<String>,
+        new_secret: impl Into<String>,
+        principal: Principal,
+        now_unix: u64,
+        grace_period_secs: u64,
+    ) -> u64 {
+        let grace_deadline = now_unix.saturating_add(grace_period_secs);
+        for key in &mut self.service_keys {
+            if !key.revoked && key.principal.address == principal.address {
+                let capped = match key.expires_at_unix {
+                    Some(existing) => existing.min(grace_deadline),
+                    None => grace_deadline,
+                };
+                key.expires_at_unix = Some(capped);
+            }
+        }
+        self.insert_versioned_api_key(new_id, new_secret, principal, None);
+        grace_deadline
+    }
+
+    /// Revokes a versioned service API key by its `key_id`.
+    pub fn revoke_api_key(&mut self, key_id: &str) -> bool {
+        let mut found = false;
+        for key in &mut self.service_keys {
+            if key.id == key_id {
+                key.revoked = true;
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Verifies a service API key at `now_unix`, checking revocation and expiry.
+    pub fn verify_api_key(
+        &self,
+        token: &str,
+        now_unix: u64,
+    ) -> Result<&Principal, ApiKeyError> {
+        let token_bytes = token.as_bytes();
+        for key in &self.service_keys {
+            let secret_bytes = key.secret.as_bytes();
+            let same_len = secret_bytes.len() == token_bytes.len();
+            let mut diff = 0u8;
+            for (&a, &b) in secret_bytes.iter().zip(token_bytes.iter()) {
+                diff |= a ^ b;
+            }
+            if same_len && diff == 0 {
+                if key.revoked {
+                    return Err(ApiKeyError::Revoked);
+                }
+                if let Some(exp) = key.expires_at_unix {
+                    if now_unix >= exp {
+                        return Err(ApiKeyError::Expired);
+                    }
+                }
+                return Ok(&key.principal);
+            }
+        }
+        Err(ApiKeyError::NotFound)
     }
 
     /// Resolve a static registry token to its principal, if registered.
@@ -615,6 +744,32 @@ pub async fn require_admin_auth(
             );
         }
         return authorize_principal(principal, request, next).await;
+    }
+
+    // Versioned service API keys (with rotation grace window and expiry).
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match auth.verify_api_key(&token, now_unix) {
+        Ok(principal) => {
+            return authorize_principal(principal.clone(), request, next).await;
+        }
+        Err(ApiKeyError::Expired) => {
+            return reject(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "API key has expired",
+            );
+        }
+        Err(ApiKeyError::Revoked) => {
+            return reject(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "API key has been revoked",
+            );
+        }
+        Err(ApiKeyError::NotFound) => {}
     }
 
     // JWT path: verify signature/expiry/iss/aud, then consult the Redis jti blocklist.
@@ -1061,5 +1216,40 @@ mod tests {
             .await
             .unwrap();
         (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    #[tokio::test]
+    async fn api_key_rotation_supports_grace_period_expiry_and_revocation() {
+        let mut auth = AdminAuthState::new();
+        let service_principal = Principal::admin(-10, "billing-service");
+        auth.insert_versioned_api_key("v1", "secret-v1", service_principal.clone(), None);
+
+        // Rotate v1 -> v2 with a 300s grace period starting at t = 1000.
+        let deadline = auth.rotate_api_key("v2", "secret-v2", service_principal, 1_000, 300);
+        assert_eq!(deadline, 1_300);
+
+        // During grace window (t = 1100), both v1 and v2 are valid.
+        assert!(auth.verify_api_key("secret-v1", 1_100).is_ok());
+        assert!(auth.verify_api_key("secret-v2", 1_100).is_ok());
+
+        // After grace window (t = 1300), v1 is expired while v2 remains valid.
+        assert_eq!(
+            auth.verify_api_key("secret-v1", 1_300).unwrap_err(),
+            ApiKeyError::Expired
+        );
+        assert!(auth.verify_api_key("secret-v2", 1_300).is_ok());
+
+        // Revoking v2 immediately rejects it.
+        assert!(auth.revoke_api_key("v2"));
+        assert_eq!(
+            auth.verify_api_key("secret-v2", 1_300).unwrap_err(),
+            ApiKeyError::Revoked
+        );
+
+        // Middleware integration check with an active rotated key.
+        let mut active_auth = AdminAuthState::new();
+        active_auth.insert_versioned_api_key("v3", "secret-v3", Principal::admin(-11, "svc"), None);
+        let (status, _) = guarded_response(active_auth, "secret-v3").await;
+        assert_eq!(status, StatusCode::OK);
     }
 }

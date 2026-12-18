@@ -31,6 +31,9 @@ use crate::{
         content_type::require_json_content_type,
         idempotency::idempotency_middleware,
         logging::logging_middleware,
+        openapi_validator::{
+            openapi_response_validation_middleware, OpenApiResponseValidator, OpenApiValidationMode,
+        },
         request_id::request_id_middleware,
     },
     app_state::ApplicationStates,
@@ -134,6 +137,11 @@ pub fn build_router(
         )
         .route("/templates", get(contract_handlers::get_templates))
         .with_state(profiling_state.clone());
+
+    let openapi_validator = Arc::new(OpenApiResponseValidator::from_openapi(
+        &ApiDoc::openapi(),
+        OpenApiValidationMode::from_env(),
+    ));
 
     let admin_router = Router::new()
         .route("/system-stats", get(admin::get_system_stats))
@@ -360,6 +368,10 @@ pub fn build_router(
             get(get_dashboard).with_state(dashboard_state),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .layer(middleware::from_fn_with_state(
+            openapi_validator,
+            openapi_response_validation_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             profiling_state,
             logging_middleware,

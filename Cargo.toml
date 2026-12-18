@@ -41,6 +41,10 @@ members = [
     "examples/smart-wallet",
     "examples/vault",
     "examples/yield-vault",
+    "examples/multisig-wallet",
+    "examples/storage-rent-optimization",
+    "examples/event-indexed-query",
+    "examples/rate-limited-faucet",
 ]
 exclude = [
     "contracts/supply_chain",

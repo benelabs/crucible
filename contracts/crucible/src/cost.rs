@@ -109,12 +109,78 @@ struct CostSnapshot {
     fee_stroops: i64,
 }
 
+/// Per-test tolerance overrides for cost snapshot assertions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostSnapshotTolerance {
+    pub instructions: f64,
+    pub memory_bytes: f64,
+}
+
+impl Default for CostSnapshotTolerance {
+    fn default() -> Self {
+        Self {
+            instructions: 0.05,
+            memory_bytes: 0.05,
+        }
+    }
+}
+
+impl CostSnapshotTolerance {
+    pub fn uniform(tolerance: f64) -> Self {
+        Self {
+            instructions: tolerance,
+            memory_bytes: tolerance,
+        }
+    }
+
+    pub fn new(instructions: f64, memory_bytes: f64) -> Self {
+        Self {
+            instructions,
+            memory_bytes,
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+thread_local! {
+    static SNAPSHOT_TOLERANCE_OVERRIDE: std::cell::RefCell<Option<CostSnapshotTolerance>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with a per-test cost snapshot tolerance override applied to
+/// `CostReport::assert_snapshot` calls on the current thread.
+#[cfg(feature = "snapshots")]
+pub fn with_cost_snapshot_tolerance<R>(tolerance: CostSnapshotTolerance, f: impl FnOnce() -> R) -> R {
+    struct ResetGuard(Option<CostSnapshotTolerance>);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            SNAPSHOT_TOLERANCE_OVERRIDE.with(|cell| {
+                *cell.borrow_mut() = self.0;
+            });
+        }
+    }
+    let previous = SNAPSHOT_TOLERANCE_OVERRIDE.with(|cell| cell.borrow_mut().replace(tolerance));
+    let _guard = ResetGuard(previous);
+    f()
+}
+
+/// Returns the active per-test tolerance override, or `CostSnapshotTolerance::default()`.
+#[cfg(feature = "snapshots")]
+pub fn current_cost_snapshot_tolerance() -> CostSnapshotTolerance {
+    SNAPSHOT_TOLERANCE_OVERRIDE
+        .with(|cell| *cell.borrow())
+        .unwrap_or_default()
+}
+
 #[cfg(feature = "snapshots")]
 impl CostReport {
     pub fn assert_snapshot(&self, name: &str) {
-        self.assert_snapshot_with_tolerance(name, 0.05);
+        self.assert_snapshot_with_tolerances(name, current_cost_snapshot_tolerance());
     }
     pub fn assert_snapshot_with_tolerance(&self, name: &str, tolerance: f64) {
+        self.assert_snapshot_with_tolerances(name, CostSnapshotTolerance::uniform(tolerance));
+    }
+    pub fn assert_snapshot_with_tolerances(&self, name: &str, tolerance: CostSnapshotTolerance) {
         use std::fs;
         use std::path::PathBuf;
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
@@ -130,8 +196,8 @@ impl CostReport {
         }
         let contents = fs::read_to_string(&snap_path).unwrap();
         let saved: CostSnapshot = serde_json::from_str(&contents).unwrap();
-        check_tolerance("instructions", saved.instructions, self.instructions, tolerance, name);
-        check_tolerance("memory_bytes", saved.memory_bytes, self.memory, tolerance, name);
+        check_tolerance("instructions", saved.instructions, self.instructions, tolerance.instructions, name);
+        check_tolerance("memory_bytes", saved.memory_bytes, self.memory, tolerance.memory_bytes, name);
     }
 }
 
@@ -155,5 +221,38 @@ mod tests {
     #[test]
     fn test_commas() {
         assert_eq!(format_with_commas(1234), "1,234");
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[test]
+    fn test_per_test_snapshot_tolerance_override_allows_custom_thresholds() {
+        let unique = format!(
+            "tolerance_override_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
+        let snap_path = std::path::PathBuf::from(&manifest_dir)
+            .join("test_snapshots")
+            .join("cost")
+            .join(format!("{unique}.json"));
+
+        // Seed baseline snapshot: 1000 instructions, 1000 memory_bytes
+        CostReport::new(1000, 1000).assert_snapshot(&unique);
+
+        // 15% instruction increase + 10% memory increase exceeds default 5%
+        let drifted = CostReport::new(1150, 1100);
+        let default_res = std::panic::catch_unwind(|| drifted.assert_snapshot(&unique));
+        assert!(default_res.is_err(), "default 5% tolerance should reject 15% drift");
+
+        // Per-test override (20% instructions, 12% memory) permits it and restores default afterward
+        with_cost_snapshot_tolerance(CostSnapshotTolerance::new(0.20, 0.12), || {
+            drifted.assert_snapshot(&unique);
+        });
+        assert_eq!(current_cost_snapshot_tolerance(), CostSnapshotTolerance::default());
+
+        let _ = std::fs::remove_file(snap_path);
     }
 }

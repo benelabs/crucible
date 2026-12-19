@@ -1,3 +1,9 @@
+## [1.41.0](https://github.com/benelabs/crucible/compare/v1.40.0...v1.41.0) (2026-12-19)
+
+### Features
+
+* **backend:** add pool metrics, graceful request draining, request ID propagation, and OpenAPI response validation ([#1523](https://github.com/benelabs/crucible/issues/1523), [#1524](https://github.com/benelabs/crucible/issues/1524), [#1525](https://github.com/benelabs/crucible/issues/1525), [#1526](https://github.com/benelabs/crucible/issues/1526)) ([#1567](https://github.com/benelabs/crucible/issues/1567)) ([eb84008](https://github.com/benelabs/crucible/commit/eb840088aa73f6d4942f621bb9b49b045029660d))
+
 ## [1.40.0](https://github.com/benelabs/crucible/compare/v1.39.0...v1.40.0) (2026-12-19)
 
 ### Features

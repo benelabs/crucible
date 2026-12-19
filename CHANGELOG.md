@@ -1,3 +1,9 @@
+## [1.39.0](https://github.com/benelabs/crucible/compare/v1.38.0...v1.39.0) (2026-12-19)
+
+### Features
+
+* **examples:** add vesting snapshots, reentrancy guard, upgradeable and factory contracts ([#1570](https://github.com/benelabs/crucible/issues/1570)) ([5f0ef45](https://github.com/benelabs/crucible/commit/5f0ef453d77df9e72d6a0d7eadcde12022c44658))
+
 ## [1.38.0](https://github.com/benelabs/crucible/compare/v1.37.5...v1.38.0) (2026-12-19)
 
 ### Features

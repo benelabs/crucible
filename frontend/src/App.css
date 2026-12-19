@@ -78,6 +78,23 @@
   box-shadow: 0 0 15px rgba(139, 92, 246, 0.15);
 }
 
+.admin-route-denied,
+.contract-docs {
+  margin: 24px auto;
+  max-width: 1100px;
+  padding: 24px;
+}
+
+.contract-docs-content {
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-input);
+  color: var(--text-body);
+}
+
 /* Tab Navigation */
 .tab-navigation {
   display: flex;

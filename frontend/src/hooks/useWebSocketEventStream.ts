@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ContractEvent } from '../components/eventFeed';
+import { reconnectDelay } from './reconnectBackoff';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'paused';
 
@@ -142,7 +143,7 @@ export const useWebSocketEventStream = (
         if (!isPausedRef.current && autoReconnect && reconnectAttemptsRef.current < maxReconnectAttempts) {
           setConnectionStatus('reconnecting');
           reconnectAttemptsRef.current += 1;
-          const delay = reconnectIntervalMs * Math.min(reconnectAttemptsRef.current, 3);
+          const delay = reconnectDelay(reconnectAttemptsRef.current, reconnectIntervalMs);
           reconnectTimerRef.current = window.setTimeout(() => {
             connect();
           }, delay);

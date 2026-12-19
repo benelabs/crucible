@@ -189,5 +189,91 @@ mod tests {
             50_i128
         );
     }
+
+    #[contract]
+    #[derive(Default)]
+    struct InnerLeafContract;
+
+    #[contractimpl]
+    impl InnerLeafContract {
+        pub fn ping(env: Env, val: u32) {
+            env.events()
+                .publish((symbol_short!("leaf"), symbol_short!("ping")), val);
+        }
+    }
+
+    #[contract]
+    #[derive(Default)]
+    struct OuterCallerContract;
+
+    #[contractimpl]
+    impl OuterCallerContract {
+        pub fn call_inner(env: Env, inner_id: soroban_sdk::Address, val: u32) {
+            env.events()
+                .publish((symbol_short!("outer"), symbol_short!("start")), val);
+            let client = InnerLeafContractClient::new(&env, &inner_id);
+            client.ping(&val);
+            env.events()
+                .publish((symbol_short!("outer"), symbol_short!("end")), val);
+        }
+    }
+
+    #[test]
+    fn captures_events_from_inner_contract_calls() {
+        let env = MockEnv::builder()
+            .with_contract::<InnerLeafContract>()
+            .with_contract::<OuterCallerContract>()
+            .build();
+        let inner_id = env.contract_id::<InnerLeafContract>();
+        let outer_id = env.contract_id::<OuterCallerContract>();
+        let outer_client = OuterCallerContractClient::new(env.inner(), &outer_id);
+
+        outer_client.call_inner(&inner_id, &42_u32);
+
+        // Both outer and inner contract events must be captured.
+        assert_eq!(env.events_from_contract(&outer_id).len(), 2);
+        assert_eq!(env.events_from_contract(&inner_id).len(), 1);
+        assert_eq!(env.events_from_contracts(&[&outer_id, &inner_id]).len(), 3);
+
+        let inner_matches = env.events_matching((symbol_short!("leaf"), symbol_short!("ping")));
+        assert_eq!(inner_matches.len(), 1);
+        assert_eq!(inner_matches.data_as::<u32>(0), 42_u32);
+
+        let inner_parsed = env.events_parsed((symbol_short!("leaf"),));
+        assert_eq!(inner_parsed.len(), 1);
+        assert_eq!(inner_parsed[0].contract, inner_id);
+        assert_eq!(inner_parsed[0].data_as::<u32>(), 42_u32);
+    }
+
+    #[test]
+    fn tracks_sequential_account_nonces_and_prevents_replays() {
+        let env = MockEnv::builder()
+            .with_account("alice", crate::env::Stroops::xlm(100))
+            .with_account("bob", crate::env::Stroops::xlm(100))
+            .build();
+        let alice = env.account("alice");
+        let bob = env.account("bob");
+
+        assert_eq!(alice.nonce(), 0);
+        assert_eq!(bob.nonce(), 0);
+
+        assert_eq!(alice.next_nonce(), 0);
+        assert_eq!(alice.nonce(), 1);
+        assert_eq!(env.increment_nonce(&alice), 2);
+        assert_eq!(env.account_nonce(&alice), 2);
+
+        // Bob's nonce remains independent.
+        assert_eq!(bob.nonce(), 0);
+
+        // Replay / out-of-order nonce is rejected; valid nonce advances.
+        assert!(env.consume_nonce(&alice, 1).is_err());
+        assert_eq!(env.consume_nonce(&alice, 2).unwrap(), 3);
+        assert_eq!(alice.nonce(), 3);
+
+        env.set_account_nonce(&bob, 10);
+        assert_eq!(bob.nonce(), 10);
+        assert_eq!(bob.next_nonce(), 10);
+        assert_eq!(bob.nonce(), 11);
+    }
 }
 

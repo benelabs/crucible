@@ -35,6 +35,13 @@ ignore = [
     "RUSTSEC-2024-0436",
     "RUSTSEC-2026-0173",
     "RUSTSEC-2025-0134",
+    # rsa has no fixed release for the Marvin timing issue (RUSTSEC-2023-0071).
+    "RUSTSEC-2023-0071",
+    # zip 2.3.0 is used only by utoipa-swagger-ui's build script to package the
+    # vendored UI; that script enumerates entries and does not call extract().
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
 ]
 
 # ----------------------------------------------------------------------------
@@ -44,7 +51,6 @@ ignore = [
 [licenses]
 version = 2
 confidence-threshold = 0.8
-unlicensed = "allow"
 allow = [
     "MIT",
     "Apache-2.0",
@@ -71,8 +77,8 @@ ignore = true
 # crates outright (e.g. known-bad or unwanted transitive dependencies).
 # ----------------------------------------------------------------------------
 [bans]
-multiple-versions = "warn"
-wildcards = "warn"
+multiple-versions = "deny"
+wildcards = "deny"
 # Crates that must never be linked. Add an entry to block an unsafe or
 # unwanted dependency from entering the tree.
 deny = []

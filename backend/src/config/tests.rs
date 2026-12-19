@@ -89,10 +89,7 @@ fn test_production_missing_tls_validation() {
                 Some("postgres://user:pass@localhost/db"),
             ),
             ("APP_REDIS__URL", Some("redis://localhost:6379")),
-            (
-                "APP_CORS__ALLOWED_ORIGINS__0",
-                Some("https://example.com"),
-            ),
+            ("APP_CORS__ALLOWED_ORIGINS__0", Some("https://example.com")),
         ],
         || {
             let err = AppConfig::load(Environment::Production)
@@ -166,6 +163,7 @@ fn test_database_to_pool_options() {
         idle_timeout_secs: 30,
         pool_retry_after_secs: 5,
         worker_max_connections: 10,
+        tcp_keepalive_secs: 60,
     };
 
     let _pool_opts = config.to_sqlx_pool_options();
@@ -183,6 +181,8 @@ fn test_sensitive_fields_redacted_in_debug() {
             max_body_size: 10 * 1024 * 1024,
             compile_max_size: 1024 * 1024,
             sandbox_max_size: 5 * 1024 * 1024,
+            http2_max_concurrent_streams: 100,
+            worker_grace_period_secs: 30,
             tls: Some(crate::config::server::TlsConfig {
                 cert_path: "/path/to/cert".into(),
                 key_path: "/path/to/secret.key".into(),
@@ -196,6 +196,7 @@ fn test_sensitive_fields_redacted_in_debug() {
             idle_timeout_secs: 5,
             pool_retry_after_secs: 5,
             worker_max_connections: 10,
+            tcp_keepalive_secs: 60,
         },
         redis: crate::config::RedisConfig {
             url: "redis://:secretpass@host".into(),
@@ -203,6 +204,7 @@ fn test_sensitive_fields_redacted_in_debug() {
             pool_size: 10,
             connection_timeout_ms: 1000,
             max_retries: 3,
+            startup_timeout_ms: 30000,
         },
         observability: crate::config::ObservabilityConfig {
             log_level: "info".into(),
@@ -210,6 +212,7 @@ fn test_sensitive_fields_redacted_in_debug() {
             enable_metrics: false,
         },
         cors: crate::config::CorsConfig::default(),
+        sandbox: crate::services::sandbox::SandboxLimits::default(),
     };
 
     let debug_str = format!("{:?}", config);
@@ -269,7 +272,9 @@ fn test_production_rejects_empty_cors_origins() {
             match err {
                 crate::config::ConfigError::ValidationError(errors) => {
                     assert!(
-                        errors.iter().any(|e| e.contains("CORS allowed_origins must not be empty")),
+                        errors
+                            .iter()
+                            .any(|e| e.contains("CORS allowed_origins must not be empty")),
                         "Expected CORS empty error, got: {:?}",
                         errors
                     );
@@ -278,4 +283,69 @@ fn test_production_rejects_empty_cors_origins() {
             }
         },
     );
+}
+
+#[test]
+fn test_cors_rejects_wildcard_with_credentials_in_development_and_staging() {
+    temp_env::with_vars(
+        [
+            ("APP_CORS__ALLOWED_ORIGINS__0", Some("*")),
+            ("APP_CORS__ALLOW_CREDENTIALS", Some("true")),
+        ],
+        || {
+            let err = AppConfig::load(Environment::Development).expect_err(
+                "Should fail with wildcard origin and allow_credentials=true in development",
+            );
+
+            match err {
+                crate::config::ConfigError::ValidationError(errors) => {
+                    assert!(
+                        errors
+                            .iter()
+                            .any(|e| e.contains("AllowOrigin::any() / '*' is strictly prohibited")),
+                        "Expected CORS wildcard with credentials error, got: {:?}",
+                        errors
+                    );
+                }
+                _ => panic!("Expected ValidationError, got {:?}", err),
+            }
+        },
+    );
+}
+
+#[test]
+fn test_sandbox_limits_come_from_config_and_environment_overrides() {
+    let development = AppConfig::load_isolated(Environment::Development).unwrap();
+    assert_eq!(development.sandbox.max_cpu_instructions, 10_000_000);
+    assert_eq!(development.sandbox.max_wasm_imports, 128);
+
+    temp_env::with_vars(
+        [
+            ("APP_SANDBOX__MAX_CPU_INSTRUCTIONS", Some("12345")),
+            ("APP_SANDBOX__TIMEOUT_MS", Some("1500")),
+            ("APP_SANDBOX__MAX_WASM_TABLE_ENTRIES", Some("7")),
+        ],
+        || {
+            let config = AppConfig::load(Environment::Development).unwrap();
+            assert_eq!(config.sandbox.max_cpu_instructions, 12_345);
+            assert_eq!(config.sandbox.timeout_ms, 1_500);
+            assert_eq!(config.sandbox.max_wasm_table_entries, 7);
+        },
+    );
+}
+
+#[test]
+fn test_sandbox_limits_are_validated_at_startup() {
+    temp_env::with_vars([("APP_SANDBOX__MAX_CPU_INSTRUCTIONS", Some("0"))], || {
+        let err = AppConfig::load(Environment::Development)
+            .expect_err("invalid sandbox limits must fail at startup");
+        match err {
+            crate::config::ConfigError::ValidationError(errors) => {
+                assert!(errors
+                    .iter()
+                    .any(|e| e.contains("sandbox max_cpu_instructions")));
+            }
+            other => panic!("Expected ValidationError, got {other:?}"),
+        }
+    });
 }

@@ -5,7 +5,7 @@
 //! - `assert_emitted!` — assert a specific event was emitted
 //! - `assert_emitted_with_topics!` — assert an event with an exact topic sequence was emitted
 //! - `assert_not_emitted!` — assert no events were emitted
-//! - `assert_approx_eq!` — assert approximate numeric equality within tolerance
+//! - `assert_approx_eq!` — assert two numeric values are within a tolerance
 
 /// Asserts that a contract invocation panics (reverts).
 ///
@@ -19,8 +19,36 @@
 /// assert_reverts!(client.transfer(&alice, &bob, &(-1_i128)));
 /// assert_reverts!(client.claim(), "too early");
 /// ```
+///
+/// Pass `err = <variant>` to require a specific `#[contracterror]` variant.
+/// Prefixing the environment demangles the actual error through the variants
+/// registered with [`MockEnv::register_errors`](crate::env::MockEnv::register_errors):
+///
+/// ```ignore
+/// assert_reverts!(client.admin_only(), err = VaultError::Unauthorized);
+/// assert_reverts!(env, client.admin_only(), err = VaultError::Unauthorized);
+/// ```
 #[macro_export]
 macro_rules! assert_reverts {
+    ($expr:expr, err = $err:expr $(,)?) => {{
+        extern crate std;
+        let __result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            $expr;
+        }));
+        $crate::assertions::assert_reverted_with_error(__result, $err, stringify!($expr), None);
+    }};
+    ($env:expr, $expr:expr, err = $err:expr $(,)?) => {{
+        extern crate std;
+        let __result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            $expr;
+        }));
+        $crate::assertions::assert_reverted_with_error(
+            __result,
+            $err,
+            stringify!($expr),
+            Some(&*$env.error_registry()),
+        );
+    }};
     ($expr:expr) => {{
         extern crate std;
         let __result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -382,6 +410,28 @@ macro_rules! assert_not_emitted {
 /// ```
 #[macro_export]
 macro_rules! assert_approx_eq {
+    ($actual:expr, $expected:expr, $tolerance:expr, $msg:literal) => {{
+        let __actual = $actual;
+        let __expected = $expected;
+        let __tolerance = $tolerance;
+        let __diff = if __actual >= __expected {
+            __actual - __expected
+        } else {
+            __expected - __actual
+        };
+        assert!(
+            __tolerance >= __tolerance - __tolerance,
+            "{}: tolerance must be non-negative",
+            $msg,
+        );
+        assert!(
+            __diff <= __tolerance,
+            "{}: difference {:?} exceeds tolerance {:?}",
+            $msg,
+            __diff,
+            __tolerance,
+        );
+    }};
     ($actual:expr, $expected:expr, $tolerance:expr) => {{
         let __actual = $actual;
         let __expected = $expected;
@@ -725,10 +775,14 @@ mod tests {
     }
 
     #[test]
-    fn test_assert_approx_eq_panics_when_outside_tolerance() {
-        let result = std::panic::catch_unwind(|| {
-            crate::assert_approx_eq!(100_i128, 105_i128, 2_i128);
-        });
-        assert!(result.is_err());
+    #[should_panic(expected = "assert_approx_eq! failed")]
+    fn test_assert_approx_eq_fails_outside_tolerance() {
+        crate::assert_approx_eq!(1_000_000_i128, 1_000_010_i128, 5_i128);
+    }
+
+    #[test]
+    #[should_panic(expected = "fee split rounding")]
+    fn test_assert_approx_eq_includes_custom_message() {
+        crate::assert_approx_eq!(100_i128, 200_i128, 1_i128, "fee split rounding");
     }
 }

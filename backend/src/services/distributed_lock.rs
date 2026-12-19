@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -51,6 +52,10 @@ pub struct RedlockConfig {
     pub acquire_timeout: Duration,
     /// Delay between acquisition retries.
     pub retry_delay: Duration,
+    /// Clock drift adjustment factor (default 0.01 = 1% of TTL).
+    pub drift_factor: f64,
+    /// Standard round-trip network latency variance.
+    pub network_variance: Duration,
 }
 
 impl Default for RedlockConfig {
@@ -60,6 +65,8 @@ impl Default for RedlockConfig {
             heartbeat_interval: DEFAULT_HEARTBEAT_INTERVAL,
             acquire_timeout: Duration::from_secs(5),
             retry_delay: Duration::from_millis(50),
+            drift_factor: 0.01,
+            network_variance: Duration::from_millis(2),
         }
     }
 }
@@ -72,6 +79,11 @@ impl RedlockConfig {
         if self.heartbeat_interval >= self.ttl {
             return Err(LockError::InvalidConfig(
                 "heartbeat_interval must be less than ttl".into(),
+            ));
+        }
+        if self.drift_factor < 0.0 || !self.drift_factor.is_finite() {
+            return Err(LockError::InvalidConfig(
+                "drift_factor must be non-negative and finite".into(),
             ));
         }
         Ok(())
@@ -116,7 +128,10 @@ impl RedisNode for InMemoryRedisNode {
         }
         map.insert(
             key.to_string(),
-            (value.to_string(), Instant::now() + Duration::from_millis(ttl_ms)),
+            (
+                value.to_string(),
+                Instant::now() + Duration::from_millis(ttl_ms),
+            ),
         );
         true
     }
@@ -185,12 +200,14 @@ impl RedlockManager {
                 }
             }
 
-            // Factor max clock drift: (ttl * 0.01 + 2ms) per Redlock spec
-            let drift = Duration::from_millis(((ttl_ms as f64 * 0.01) + 2.0) as u64);
+            // Factor max clock drift: (ttl * drift_factor + network_variance) per Redlock spec
+            let drift =
+                Duration::from_secs_f64(self.config.ttl.as_secs_f64() * self.config.drift_factor)
+                    .saturating_add(self.config.network_variance);
             let elapsed = start_time.elapsed();
             let validity = self.config.ttl.checked_sub(elapsed + drift);
 
-            if votes >= self.quorum() && validity.map_or(false, |v| v > Duration::ZERO) {
+            if votes >= self.quorum() && validity.is_some_and(|v| v > Duration::ZERO) {
                 debug!(%resource, votes, quorum = self.quorum(), "redlock acquired");
                 return Ok(LockGuard::spawn(
                     self.nodes.clone(),
@@ -222,6 +239,7 @@ pub struct LockGuard {
     notify: Arc<Notify>,
     heartbeat: Option<JoinHandle<()>>,
     released: bool,
+    cancellation_token: CancellationToken,
 }
 
 impl LockGuard {
@@ -233,6 +251,8 @@ impl LockGuard {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());
+        let cancellation_token = CancellationToken::new();
+        let child_token = cancellation_token.clone();
         let heartbeat = {
             let nodes = nodes.clone();
             let resource = resource.clone();
@@ -258,7 +278,8 @@ impl LockGuard {
                             }
                             let quorum = nodes.len() / 2 + 1;
                             if renewed < quorum {
-                                warn!(%resource, renewed, quorum, "redlock heartbeat lost quorum");
+                                warn!(%resource, renewed, quorum, "redlock heartbeat lost quorum; cancelling task");
+                                child_token.cancel();
                                 break;
                             }
                         }
@@ -275,6 +296,7 @@ impl LockGuard {
             notify,
             heartbeat,
             released: false,
+            cancellation_token,
         }
     }
 
@@ -286,6 +308,16 @@ impl LockGuard {
     /// Unique ownership token.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// Cancellation token that gets triggered if the heartbeat renewal fails or loses quorum.
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.cancellation_token.clone()
+    }
+
+    /// Returns true if the lock heartbeat has lost quorum and triggered cancellation.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_token.is_cancelled()
     }
 
     /// Explicitly release the lock (also called from [`Drop`]).
@@ -358,6 +390,7 @@ mod tests {
                 heartbeat_interval: ttl / 3,
                 acquire_timeout: Duration::from_millis(200),
                 retry_delay: Duration::from_millis(10),
+                ..RedlockConfig::default()
             },
         )
         .unwrap()
@@ -434,5 +467,68 @@ mod tests {
             },
         );
         assert!(matches!(res, Err(LockError::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn custom_drift_factor_and_network_variance() {
+        let config = RedlockConfig {
+            drift_factor: 0.05,
+            network_variance: Duration::from_millis(50),
+            ..RedlockConfig::default()
+        };
+        assert_eq!(config.drift_factor, 0.05);
+        assert_eq!(config.network_variance, Duration::from_millis(50));
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_drift_factor() {
+        let config = RedlockConfig {
+            drift_factor: -0.01,
+            ..RedlockConfig::default()
+        };
+        assert!(matches!(
+            config.validate(),
+            Err(LockError::InvalidConfig(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_loss_triggers_cancellation_token() {
+        let node1 = Arc::new(InMemoryRedisNode::new());
+        let node2 = Arc::new(InMemoryRedisNode::new());
+        let node3 = Arc::new(InMemoryRedisNode::new());
+        let nodes: Vec<Arc<dyn RedisNode>> = vec![node1.clone(), node2.clone(), node3.clone()];
+
+        let mgr = RedlockManager::new(
+            nodes,
+            RedlockConfig {
+                ttl: Duration::from_millis(90),
+                heartbeat_interval: Duration::from_millis(20),
+                acquire_timeout: Duration::from_millis(200),
+                retry_delay: Duration::from_millis(10),
+                ..RedlockConfig::default()
+            },
+        )
+        .unwrap();
+
+        let guard = mgr.acquire("task:cancellation-test").await.unwrap();
+        let cancel_token = guard.cancellation_token();
+        assert!(!cancel_token.is_cancelled());
+
+        // Lose quorum by deleting the lock key from two of the three nodes.
+        let _ = node1
+            .compare_and_del("task:cancellation-test", guard.token())
+            .await;
+        let _ = node2
+            .compare_and_del("task:cancellation-test", guard.token())
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        assert!(
+            cancel_token.is_cancelled(),
+            "cancellation token should be cancelled when heartbeat loses quorum"
+        );
     }
 }

@@ -1,25 +1,21 @@
+// Match the backend library's documented lint baseline.
+#![allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    clippy::should_implement_trait
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use apalis::prelude::*;
 use apalis_redis::RedisStorage;
-use axum::{
-    middleware,
-    routing::{get, post},
-    Router,
-};
-use backend::api::handlers::dashboard::get_dashboard;
-use backend::api::handlers::ws::ws_dashboard_handler;
 use utoipa::OpenApi;
 
 use backend::{
-    api::handlers::{contracts, dashboard, errors, profiling, sandbox, stellar},
-    api::middleware::logging::logging_middleware,
-    app_state::{build_application_states, ApplicationStates, SharedServices},
-    config::{
-        reload::{handle_get_config, handle_reload, ConfigManager},
-        AppConfig, Environment,
-    },
+    api::handlers::{dashboard, profiling},
+    app_state::{build_application_states, SharedServices},
+    config::{reload::ConfigManager, AppConfig, Environment},
     jobs::{monitor_transaction, TransactionMonitorJob},
     router::build_router,
     services::audit,
@@ -28,21 +24,14 @@ use backend::{
         error_recovery::ErrorManager,
         log_aggregator::LogAggregator,
         log_alerts::AlertManager,
-        sandbox::ContractSandboxService,
+        sandbox::{ContractSandboxService, SandboxBudget, SandboxLimits},
         sys_metrics::MetricsExporter,
         tracing::{TracingConfig, TracingService},
     },
 };
-use redis::aio::ConnectionManager;
 use redis::Client as RedisClient;
-use sqlx::PgPool;
 use tokio::signal;
-use tokio_util::sync::CancellationToken;
 
-use tower_http::{
-    cors::{AllowOrigin, Any, CorsLayer},
-    trace::TraceLayer,
-};
 use tracing::info_span;
 
 /// OpenAPI document served at `/swagger-ui`.
@@ -53,6 +42,7 @@ use tracing::info_span;
         profiling::get_health,
         dashboard::get_dashboard_metrics,
         dashboard::get_contract_stats,
+        dashboard::get_batch_contract_stats,
         audit::list_audit_reports,
         audit::get_audit_report,
     ),
@@ -61,14 +51,20 @@ use tracing::info_span;
         profiling::HealthResponse,
         dashboard::DashboardMetrics,
         dashboard::ContractStats,
+        dashboard::BatchContractStatsRequest,
+        dashboard::BatchContractStatsResponse,
         audit::AuditEventRecord,
         audit::AuditEventRequest,
+        backend::api::errors::ErrorResponse,
+        SandboxLimits,
+        SandboxBudget,
     )),
     tags(
         (name = "profiling", description = "Performance and health monitoring endpoints"),
         (name = "dashboard", description = "Dashboard metrics and analytics endpoints")
     )
 )]
+#[allow(dead_code)]
 struct ApiDoc;
 
 #[tokio::main]
@@ -94,11 +90,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let _tracing_guard = TracingService::init(tracing_config)?;
     let _enter = info_span!("app.startup").entered();
 
-    let db_pool = config
-        .database
-        .to_sqlx_pool_options()
-        .connect(&config.database.url)
-        .await?;
+    let db_pool = config.database.create_pool().await?;
     tracing::info!("Database connection established");
 
     let redis_client = RedisClient::open(config.redis.url.clone())?;
@@ -108,25 +100,43 @@ async fn main() -> Result<(), anyhow::Error> {
     let alert_manager = Arc::new(AlertManager::new());
     let (log_aggregator, log_receiver) = LogAggregator::new();
     let log_aggregator = Arc::new(log_aggregator);
-    let sandbox_service = Arc::new(ContractSandboxService::default());
-    let contract_benchmark_service = Arc::new(ContractBenchmarkService::new());
+    let sandbox_service = Arc::new(ContractSandboxService::new(config.sandbox));
+    let contract_benchmark_service = Arc::new(ContractBenchmarkService::with_db(db_pool.clone()));
     let config_manager = Arc::new(ConfigManager::new(config.clone()));
 
-    tokio::spawn(MetricsExporter::run_collector(metrics_exporter.clone()));
-    tokio::spawn(LogAggregator::run_worker(log_receiver));
+    let shutdown_coordinator = Arc::new(backend::workers::ShutdownCoordinator::new());
+
+    let collector_handle = tokio::spawn(MetricsExporter::run_collector(metrics_exporter.clone()));
+    let aggregator_handle = tokio::spawn(LogAggregator::run_worker(log_receiver));
+    shutdown_coordinator.register(collector_handle).await;
+    shutdown_coordinator.register(aggregator_handle).await;
 
     let conn = backend::db::redis::connect_with_retry(&redis_client, &config.redis).await?;
-    let storage: RedisStorage<TransactionMonitorJob> = RedisStorage::new(conn);
+    // A job's lease/heartbeat window: if the worker holding a job stops
+    // renewing its lock (e.g. the Redis connection drops mid-flight during a
+    // Sentinel failover), the job is requeued after this duration instead of
+    // being silently lost. `max_retries` bounds how many times a requeued job
+    // is retried before apalis considers it permanently failed.
+    let storage_config = apalis_redis::Config::default()
+        .set_reenqueue_orphaned_after(std::time::Duration::from_secs(300))
+        .set_max_retries(5);
+    let storage: RedisStorage<TransactionMonitorJob> =
+        RedisStorage::new_with_config(conn, storage_config);
     tracing::info!("Redis connection established");
 
     let worker = WorkerBuilder::new("monitor-worker")
         .backend(storage)
         .build_fn(monitor_transaction);
 
+    let worker_handle = tokio::spawn(async move {
+        let _ = worker.run().await;
+    });
+    shutdown_coordinator.register(worker_handle).await;
+
     let health_cache = backend::db::redis::connect_with_retry(&redis_client, &config.redis).await?;
     let health_queue = backend::db::redis::connect_with_retry(&redis_client, &config.redis).await?;
 
-    let health_state = backend::api::handlers::health::HealthState {
+    let _health_state = backend::api::handlers::health::HealthState {
         db: db_pool.clone(),
         cache: health_cache,
         queue: health_queue,
@@ -157,15 +167,22 @@ async fn main() -> Result<(), anyhow::Error> {
     tracing::info!("Crucible backend listening on {addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
-    let result = tokio::select! {
-        res = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()) => {
-            db_pool.close().await;
-            res
-        },
-        _ = worker.run() => Ok(()),
-    };
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    let worker_grace_period =
+        std::time::Duration::from_secs(config.server.worker_grace_period_secs);
+    tracing::info!(
+        "Server stopping; waiting for background workers to drain (grace period: {}s)...",
+        config.server.worker_grace_period_secs
+    );
+    shutdown_coordinator
+        .shutdown_with_grace(worker_grace_period)
+        .await;
+    tracing::info!("Closing database connection pool");
+    db_pool.close().await;
 
-    result?;
+    res?;
     Ok(())
 }
 

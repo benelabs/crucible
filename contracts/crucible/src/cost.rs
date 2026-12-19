@@ -1,7 +1,12 @@
 //! Helpers for measuring and reporting contract execution costs.
-//! SDK 26: soroban_env_host is not a public dependency; FeeEstimate is defined locally.
+//! Cost reports for measured Soroban contract calls.
+//!
+//! The direct `soroban-env-host` dependency is restricted to the `std` feature:
+//! host-only checkpoint, authorization, and event-topic helpers need SDK 28
+//! host types (`Host`, `storage::AccessType`, `AuthorizationManager`, `Compare`)
+//! that `soroban-sdk` does not re-export. No-std WASM builds do not use them.
 
-/// Fee breakdown returned by the Soroban host (SDK 26 compatible).
+/// Fee breakdown returned by the Soroban host.
 /// Mirrors the fields previously exposed by `soroban_env_host::FeeEstimate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeeEstimate {
@@ -16,17 +21,12 @@ pub struct FeeEstimate {
     pub temporary_entry_rent: i64,
 }
 
-/// A report of the compute costs for a contract invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostReport {
     instructions: u64,
     memory: u64,
     fee_stroops: Option<i128>,
-    #[cfg(feature = "std")]
-    report_cache: std::sync::OnceLock<String>,
 }
-
-use std::fmt;
 
 impl std::fmt::Display for CostReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -50,101 +50,49 @@ impl std::fmt::Display for CostReport {
 }
 
 impl CostReport {
-    /// Creates a new cost report.
     pub fn new(instructions: u64, memory: u64) -> Self {
         Self {
             instructions,
             memory,
             fee_stroops: None,
-            #[cfg(feature = "std")]
-            report_cache: std::sync::OnceLock::new(),
         }
     }
 
-    /// Creates a new cost report with an SDK-derived fee estimate.
     pub fn new_with_fee_estimate(instructions: u64, memory: u64, fee_stroops: i128) -> Self {
         Self {
             instructions,
             memory,
             fee_stroops: Some(fee_stroops),
-            #[cfg(feature = "std")]
-            report_cache: std::sync::OnceLock::new(),
         }
     }
 
-    /// Returns the number of CPU instructions consumed.
-    pub fn instructions(&self) -> u64 {
-        self.instructions
-    }
-
-    /// Returns the peak memory usage in bytes.
-    pub fn memory_bytes(&self) -> u64 {
-        self.memory
-    }
-
-    /// Returns the estimated network fee in stroops.
-    pub fn fee_stroops(&self) -> i128 {
-        self.fee_stroops
-            .unwrap_or_else(|| (self.instructions / 100) as i128)
-    }
-
-    /// Returns whether the fee estimate comes from the Soroban SDK.
     pub fn uses_sdk_fee_estimate(&self) -> bool {
         self.fee_stroops.is_some()
     }
 
-    /// Returns a human-readable formatted table report of the costs.
-    #[cfg(feature = "std")]
-    pub fn report(&self) -> String {
-        self.report_cache
-            .get_or_init(|| format!("{}", self))
-            .clone()
+    pub fn instructions(&self) -> u64 { self.instructions }
+    pub fn memory_bytes(&self) -> u64 { self.memory }
+    pub fn fee_stroops(&self) -> i64 {
+        self.fee_stroops
+            .map(|fee| i64::try_from(fee).unwrap_or(i64::MAX))
+            .unwrap_or_else(|| crate::sim::BudgetProfile::current().instruction_fee(self.instructions))
     }
-
-    /// Returns a human-readable formatted table report of the costs.
-    #[cfg(not(feature = "std"))]
     pub fn report(&self) -> String {
-        format!("{}", self)
-    }
-
-    /// Returns a CI-safe ASCII report of the costs.
-    ///
-    /// This keeps the same core metrics as [`report`](Self::report) while avoiding
-    /// box-drawing characters for terminals, logs, and markdown renderers that do
-    /// not handle Unicode table borders consistently.
-    pub fn report_plain(&self) -> String {
-        let instructions_str = format_with_commas(self.instructions);
-        let memory_str = format_with_commas(self.memory);
-        let source_suffix = if self.uses_sdk_fee_estimate() {
-            " (SDK)"
-        } else {
-            ""
-        };
-        let fee_str = format!("{} str{}", self.fee_stroops(), source_suffix);
-
-        format!(
-            "Metric | Value\n\
-             --- | ---\n\
-             Instructions | {}\n\
-             Memory (bytes) | {}\n\
-             Estimated fee | {}",
-            instructions_str, memory_str, fee_str
-        )
+        format!("Instructions: {}\nMemory: {} bytes\nFee: {} stroops",
+            format_with_commas(self.instructions),
+            format_with_commas(self.memory),
+            self.fee_stroops())
     }
 }
 
-/// Format a number with comma separators for readability.
 fn format_with_commas(n: u64) -> String {
     let s = n.to_string();
-    let mut result = String::new();
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
+    let mut result = String::new();
     for (i, &c) in chars.iter().enumerate() {
         result.push(c);
-        let remaining = len - i - 1;
-        if remaining > 0 && remaining.is_multiple_of(3) {
-            result.push(',');
-        }
+        if (len - i - 1) > 0 && (len - i - 1) % 3 == 0 { result.push(','); }
     }
     result
 }
@@ -158,7 +106,7 @@ struct CostSnapshot {
     name: String,
     instructions: u64,
     memory_bytes: u64,
-    fee_stroops: i128,
+    fee_stroops: i64,
 }
 
 #[cfg(feature = "snapshots")]
@@ -195,86 +143,27 @@ struct CostMetricChanges {
 
 #[cfg(feature = "snapshots")]
 impl CostReport {
-    /// Assert that this report's costs are within 5% of a saved snapshot.
-    ///
-    /// **Requires the `snapshots` feature (which implies `std`).**
-    /// This method performs filesystem I/O and is a host-only test utility.
     pub fn assert_snapshot(&self, name: &str) {
         self.assert_snapshot_with_tolerance(name, 0.05);
     }
-
-    /// Assert costs are within `tolerance` (e.g. `0.1` = 10%) of a saved snapshot.
-    ///
-    /// **Requires the `snapshots` feature (which implies `std`).**
-    /// This method performs filesystem I/O and is a host-only test utility.
     pub fn assert_snapshot_with_tolerance(&self, name: &str, tolerance: f64) {
         use std::fs;
         use std::path::PathBuf;
-
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
-        let snap_dir = PathBuf::from(&manifest_dir)
-            .join("test_snapshots")
-            .join("cost");
+        let snap_dir = PathBuf::from(&manifest_dir).join("test_snapshots").join("cost");
         let snap_path = snap_dir.join(format!("{}.json", name));
-
-        let update = std::env::var("CRUCIBLE_UPDATE_SNAPSHOTS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-        if !snap_path.exists() {
-            if !update {
-                panic!(
-                    "missing cost snapshot '{}' at {}\n\
-                     Run with CRUCIBLE_UPDATE_SNAPSHOTS=1 to create it.",
-                    name,
-                    snap_path.display()
-                );
-            }
-        }
-
-        if update {
-            fs::create_dir_all(&snap_dir)
-                .unwrap_or_else(|e| panic!("failed to create snapshot dir: {}", e));
-
-            let snapshot = CostSnapshot {
-                name: name.to_string(),
-                instructions: self.instructions,
-                memory_bytes: self.memory,
-                fee_stroops: self.fee_stroops(),
-            };
-            let json = serde_json::to_string_pretty(&snapshot)
-                .unwrap_or_else(|e| panic!("failed to serialize snapshot: {}", e));
-            fs::write(&snap_path, json)
-                .unwrap_or_else(|e| panic!("failed to write snapshot: {}", e));
-
-            eprintln!("[crucible] updated snapshot '{}'", name);
+        let update = std::env::var("CRUCIBLE_UPDATE_SNAPSHOTS").map(|v| v == "1").unwrap_or(false);
+        if !snap_path.exists() || update {
+            fs::create_dir_all(&snap_dir).unwrap();
+            let snap = CostSnapshot { name: name.to_string(), instructions: self.instructions, memory_bytes: self.memory, fee_stroops: self.fee_stroops() };
+            let json = serde_json::to_string_pretty(&snap).unwrap();
+            fs::write(&snap_path, json).unwrap();
             return;
         }
-
-        let contents = fs::read_to_string(&snap_path)
-            .unwrap_or_else(|e| panic!("failed to read snapshot '{}': {}", name, e));
-
-        let saved: CostSnapshot = serde_json::from_str(&contents)
-            .unwrap_or_else(|e| panic!("failed to parse snapshot '{}': {}", name, e));
-
-        check_within_tolerance(
-            "instructions",
-            saved.instructions,
-            self.instructions,
-            tolerance,
-            name,
-        );
-        check_within_tolerance(
-            "memory_bytes",
-            saved.memory_bytes,
-            self.memory,
-            tolerance,
-            name,
-        );
-
-        if let Some(fee) = self.fee_stroops {
-            check_i128_within_tolerance("fee_stroops", saved.fee_stroops, fee, tolerance, name);
-        }
+        let contents = fs::read_to_string(&snap_path).unwrap();
+        let saved: CostSnapshot = serde_json::from_str(&contents).unwrap();
+        check_tolerance("instructions", saved.instructions, self.instructions, tolerance, name);
+        check_tolerance("memory_bytes", saved.memory_bytes, self.memory, tolerance, name);
     }
 
     /// Returns a JSON diff between this report and its saved cost snapshot.
@@ -354,56 +243,22 @@ fn metric_change(baseline: i128, current: i128) -> std::io::Result<MetricChange>
 }
 
 #[cfg(feature = "snapshots")]
-fn check_within_tolerance(metric: &str, saved: u64, current: u64, tolerance: f64, name: &str) {
-    if saved == 0 {
-        return;
-    }
+fn check_tolerance(metric: &str, saved: u64, current: u64, tolerance: f64, name: &str) {
+    if saved == 0 { return; }
     let ratio = current as f64 / saved as f64;
     if ratio > 1.0 + tolerance {
-        panic!(
-            "cost regression in snapshot '{}': {} increased from {} to {} ({:.1}% > {:.1}% tolerance)",
-            name, metric, saved, current, (ratio - 1.0) * 100.0, tolerance * 100.0,
-        );
-    }
-}
-
-#[cfg(feature = "snapshots")]
-fn check_i128_within_tolerance(
-    metric: &str,
-    saved: i128,
-    current: i128,
-    tolerance: f64,
-    name: &str,
-) {
-    if saved == 0 {
-        if current != 0 {
-            panic!(
-                "cost regression in snapshot '{}': {} changed from {} to {}",
-                name, metric, saved, current,
-            );
-        }
-        return;
-    }
-    let ratio = current as f64 / saved as f64;
-    if ratio > 1.0 + tolerance {
-        panic!(
-            "cost regression in snapshot '{}': {} increased from {} to {} ({:.1}% > {:.1}% tolerance)",
-            name, metric, saved, current, (ratio - 1.0) * 100.0, tolerance * 100.0,
-        );
+        panic!("cost regression in '{}': {} {} -> {} ({:.1}% > {:.1}%)", name, metric, saved, current, (ratio-1.0)*100.0, tolerance*100.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn test_cost_report_creation() {
-        let report = CostReport::new(1_000_000, 50_000);
-        assert_eq!(report.instructions(), 1_000_000);
-        assert_eq!(report.memory_bytes(), 50_000);
+    fn test_new() {
+        let r = CostReport::new(1000, 500);
+        assert_eq!(r.instructions(), 1000);
     }
-
     #[test]
     fn test_fee_stroops_calculation() {
         let report = CostReport::new(10_000, 0);

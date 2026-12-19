@@ -5,7 +5,9 @@
 [![Crates.io](https://img.shields.io/crates/v/crucible.svg)](https://crates.io/crates/crucible)
 [![Docs.rs](https://docs.rs/crucible/badge.svg)](https://docs.rs/crucible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/your-org/crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/your-org/crucible/actions)
+[![CI](https://github.com/benelabs/crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/benelabs/crucible/actions/workflows/ci.yml)
+[![Backend CI](https://github.com/benelabs/crucible/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/benelabs/crucible/actions/workflows/backend-ci.yml)
+[![Security](https://github.com/benelabs/crucible/actions/workflows/security.yml/badge.svg)](https://github.com/benelabs/crucible/actions/workflows/security.yml)
 
 ---
 
@@ -27,6 +29,7 @@ It is a purpose-built Rust testing library for Soroban — analogous to what jes
   - [Token Contracts](#token-contracts)
   - [Transaction Simulation](#transaction-simulation)
   - [Event Assertions](#event-assertions)
+  - [Testing Cross-Contract Calls](#testing-cross-contract-calls)
   - [Gas & Fee Estimation](#gas--fee-estimation)
   - [Custom Fixtures](#custom-fixtures)
 - [API Reference](#api-reference)
@@ -81,6 +84,7 @@ crucible wraps the official `soroban-sdk` test utilities and builds a fluent, er
 - **Ledger time control** — jump forward in time, set arbitrary sequence numbers, or simulate a full epoch change with one call.
 - **Fixtures** — re-usable test setup structs with derive support for common patterns.
 - **Snapshot testing** — serialize contract state and diff it across test runs.
+- **Groth16 verification contract** — `contracts/zk_verifier` performs real BN254 pairing checks via Soroban host crypto (see its README).
 
 ---
 
@@ -90,13 +94,13 @@ Add crucible to the `[dev-dependencies]` section of your contract's `Cargo.toml`
 
 ```toml
 [dev-dependencies]
-crucible = "0.1"
+crucible = { version = "1", features = ["std"] }
 
 # The soroban SDK itself — you likely already have this
-soroban-sdk = { version = "21", features = ["testutils"] }
+soroban-sdk = { version = "28", features = ["testutils"] }
 ```
 
-Enable the `testutils` feature on `soroban-sdk`. crucible depends on it at compile time and will emit a clear error if it is missing.
+The `std` feature exposes crucible's host/test utilities (`MockEnv`, fixtures, assertions) and enables `soroban-sdk/testutils`. Without it, the crate builds as `no_std` for WASM and exports only SDK re-exports and fixture dependency traits.
 
 > **MSRV:** Rust 1.91.0 or later. crucible tracks the same minimum supported Rust version as `soroban-sdk`.
 
@@ -247,6 +251,8 @@ The `AccountHandle` type gives you:
 | `.xlm_balance()` | `i128` | Current XLM balance in stroops |
 | `.token_balance(&token)` | `i128` | Balance in a given `MockToken` |
 | `.sign(payload)` | `Vec<u8>` | Sign an arbitrary payload with the account keypair |
+
+`account.token_balance(&token)` and `token.balance(&account.address())` are two equivalent ways to query the same live balance — both read the same underlying token contract storage on the shared `MockEnv`, so either reflects amounts minted at any point, including after the account was created. Use whichever reads better at the call site: the account-first form when you already have an `AccountHandle`, the token-first form when you only have an `Address`.
 
 Authorization in tests is driven through `MockEnv`:
 
@@ -502,6 +508,88 @@ assert_eq!(first.amount, 500_i128);
 
 ---
 
+### Testing Cross-Contract Calls
+
+Contracts rarely work in isolation — a router calls a counter, an aggregator calls a router, a pool calls a token. crucible registers every contract in the same `MockEnv`, so cross-contract calls execute exactly as they would on-chain, and every frame of the call is inspectable from the test.
+
+The `examples/cross-contract` crate is a complete, compiling reference for everything in this section: `Counter` ← `Router` ← `Aggregator`, a two-level call chain with token transfers and events at every level.
+
+#### Registering Dependent Contracts
+
+Register each contract with `.with_contract::<C>()` before `.build()`. Order does not matter — `MockEnv` assigns each contract its own address up front, so contracts can reference each other's addresses at `initialize` time regardless of registration order:
+
+```rust
+let env = MockEnv::builder()
+    .with_contract::<Counter>()
+    .with_contract::<Router>()
+    .with_contract::<Aggregator>()
+    .with_account("alice", Stroops::xlm(100))
+    .build();
+```
+
+#### Routing Contract IDs
+
+Look up each registered contract's address with `env.contract_id::<C>()`, then wire dependent contracts together through their own `initialize` calls — the same way a deployer would on a live network:
+
+```rust
+let counter_id = env.contract_id::<Counter>();
+let router_id  = env.contract_id::<Router>();
+let agg_id     = env.contract_id::<Aggregator>();
+
+env.mock_all_auths();
+RouterClient::new(env.inner(), &router_id).initialize(&counter_id, &token.address());
+AggregatorClient::new(env.inner(), &agg_id).initialize(&router_id);
+```
+
+From here, calling `AggregatorClient::new(env.inner(), &agg_id).aggregate_ping()` drives the full chain — `Aggregator` → `Router` → `Counter` — inside a single test call.
+
+#### Event Assertions in Nested Calls
+
+`assert_emitted!` takes the emitting contract's address as its second argument, so you can assert on events published deep inside the call tree, not just the outermost call. Given `Aggregator::aggregate_ping()` calls `Router::ping_counter()` which calls `Counter::increment()`, each contract's own event is asserted against its own id:
+
+```rust
+agg_client.aggregate_ping();
+
+// The outer contract's event...
+assert_emitted!(env, agg_id, (symbol_short!("aggping"),), 1_u32);
+// ...and the inner contract's event from the same call, asserted independently.
+assert_emitted!(env, counter_id, (symbol_short!("incr"),), 1_u32);
+```
+
+#### Authorization Chains
+
+`env.mock_all_auths()` bypasses `require_auth()` everywhere for the rest of the test — including inside inner contracts reached via cross-contract calls, since the bypass lives on the shared `soroban_sdk::Env` every registered contract runs on. This is why a single `env.mock_all_auths()` before `aggregator.aggregate_transfer(&alice, &bob, &amount)` is enough to satisfy the `from.require_auth()` calls in both `Aggregator::aggregate_transfer` and `Router::route_transfer`.
+
+To test authorization failures in a call chain, use `env.mock_auths(&[..])` with an explicit tree instead — it authorizes only the specific invocation described, so a mismatched or missing entry anywhere in the chain still fails with the real auth error. See [Fluent Revert Assertions](#fluent-revert-assertions) for asserting that failure cleanly. Prefer [`with_mock_all_auths`](#pre-funded-accounts) or `mock_all_auths_scoped()` to contain the bypass to part of a test rather than leaving it enabled for everything that follows.
+
+#### Debugging Tips: Reading Nested Call Traces
+
+When a multi-level call does something unexpected, wrap it in `env.trace()` to capture the full invocation tree instead of guessing from the final state:
+
+```rust
+let (out_amount, trace) = env.trace(|| {
+    agg_client.aggregate_transfer(&alice, &bob, &500_i128)
+});
+
+trace.assert_called("transfer");           // panics with the tree printed if `transfer` never ran
+assert_eq!(trace.max_depth(), 2);          // Aggregator(0) -> Router(1) -> Token(2)
+println!("{}", trace.to_tree_string());    // human-readable call tree for CI logs
+```
+
+If the call panics partway through the chain, `env.try_trace()` captures the frames recorded up to the failure instead of unwinding past them:
+
+```rust
+let (result, trace) = env.try_trace(|| {
+    agg_client.aggregate_transfer(&alice, &bob, &too_much)
+});
+
+assert!(result.is_err());
+let failed = trace.panicked_frames();
+assert_eq!(failed[0].function, "transfer"); // exactly which frame in the chain broke
+```
+
+---
+
 ### Gas & Fee Estimation
 
 crucible exposes the Soroban host instruction meter directly so you can write regression tests against compute cost:
@@ -632,6 +720,7 @@ MockEnv::builder()
 
     // Token setup
     .with_token(symbol: &str, decimals: u32)   -> Self
+    .with_tokens(tokens: impl IntoIterator<Item = (&str, u32)>) -> Self
 
     // Diagnostics
     .track_costs()                             -> Self
@@ -798,6 +887,11 @@ env.speculate(|| ...)       -> T             // run and always roll back
 Checkpoints nest. Rolling back to an outer checkpoint invalidates the inner
 ones rather than silently accepting a stale id, and ids are rejected outright by
 any other environment — including a `fork()`.
+
+> **Note on `fork()`:** a fork copies crucible's account, contract and token
+> *registries*, but it drives the **same Soroban ledger** as its parent —
+> timestamps, storage, balances and events are shared. Use checkpoints for
+> undoable ledger changes, or a fresh `MockEnv` for full isolation.
 
 ---
 
@@ -1214,12 +1308,11 @@ Contributions are very welcome. crucible is designed to be contributor-friendly 
 - Add `assert_approx_eq!` macro with configurable tolerance
 - Write docs and usage examples for `SimulatedTx`
 - Add `env.events_matching()` ergonomics for programmatic event inspection
-- Set up GitHub Actions CI with `cargo test` and `cargo clippy`
 
 ### Getting started
 
 ```bash
-git clone https://github.com/your-org/crucible
+git clone https://github.com/benelabs/crucible.git
 cd crucible
 cargo test
 ```

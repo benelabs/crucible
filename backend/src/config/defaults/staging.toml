@@ -6,7 +6,7 @@ max_connections = 5000
 [database]
 max_connections = 50
 min_connections = 5
-connect_timeout_secs = 10
+connect_timeout_secs = 3
 idle_timeout_secs = 300
 
 [redis]
@@ -18,3 +18,8 @@ allowed_origins = []
 [observability]
 log_level = "debug"
 enable_metrics = true
+
+[sandbox]
+max_cpu_instructions = 20000000
+timeout_ms = 3000
+max_concurrent_executions = 16

@@ -277,7 +277,7 @@ pub async fn enqueue_backup(
     queue: &str,
     job: &BackupJob,
 ) -> Result<(), AppError> {
-    let mut conn = client.get_async_connection().await?;
+    let mut conn = client.get_multiplexed_async_connection().await?;
     let payload = serde_json::to_string(job).map_err(|e| AppError::Internal(e.to_string()))?;
     conn.rpush::<_, _, ()>(queue, payload).await?;
     Ok(())
@@ -289,9 +289,206 @@ pub async fn enqueue_restore(
     queue: &str,
     job: &RestoreJob,
 ) -> Result<(), AppError> {
-    let mut conn = client.get_async_connection().await?;
+    let mut conn = client.get_multiplexed_async_connection().await?;
     let payload = serde_json::to_string(job).map_err(|e| AppError::Internal(e.to_string()))?;
     conn.rpush::<_, _, ()>(queue, payload).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Secure pg_dump / pg_restore (credentials via temporary .pgpass)
+// ---------------------------------------------------------------------------
+
+/// Parsed PostgreSQL connection components used for `pg_dump` / `pg_restore`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgConnParts {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub database: String,
+}
+
+/// Parse a `postgres://` / `postgresql://` URL into connection parts.
+pub fn parse_database_url(database_url: &str) -> Result<PgConnParts, AppError> {
+    use sqlx::postgres::PgConnectOptions;
+    use std::str::FromStr;
+
+    let opts = PgConnectOptions::from_str(database_url)
+        .map_err(|e| AppError::Internal(format!("invalid DATABASE_URL: {e}")))?;
+
+    let user = opts.get_username().to_string();
+    if user.is_empty() {
+        return Err(AppError::Internal("DATABASE_URL missing user".into()));
+    }
+    let database = opts
+        .get_database()
+        .ok_or_else(|| AppError::Internal("DATABASE_URL missing database name".into()))?
+        .to_string();
+
+    let password = url::Url::parse(database_url)
+        .ok()
+        .and_then(|u| u.password().map(|p| p.to_string()))
+        .unwrap_or_default();
+
+    Ok(PgConnParts {
+        host: opts.get_host().to_string(),
+        port: opts.get_port(),
+        user,
+        password,
+        database,
+    })
+}
+
+/// Escape a field for the PostgreSQL `.pgpass` file format.
+/// Colons and backslashes must be backslash-escaped.
+fn escape_pgpass_field(value: &str) -> String {
+    value.replace('\\', "\\\\").replace(':', "\\:")
+}
+
+/// RAII guard that writes a mode-0600 temporary `.pgpass` file and deletes it on drop.
+///
+/// Credentials are never passed via `DATABASE_URL` / `PGPASSWORD` environment
+/// variables to child processes (those appear in `ps aux` / `/proc/*/environ`).
+pub struct TempPgpass {
+    path: std::path::PathBuf,
+}
+
+impl TempPgpass {
+    /// Create a temporary `.pgpass` for the given connection parts.
+    pub fn create(parts: &PgConnParts) -> Result<Self, AppError> {
+        let filename = format!("crucible-pgpass-{}", Uuid::new_v4());
+        let path = std::env::temp_dir().join(filename);
+
+        let line = format!(
+            "{}:{}:{}:{}:{}\n",
+            escape_pgpass_field(&parts.host),
+            parts.port,
+            escape_pgpass_field(&parts.database),
+            escape_pgpass_field(&parts.user),
+            escape_pgpass_field(&parts.password),
+        );
+
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&path)
+                .map_err(|e| AppError::Internal(format!("failed to create .pgpass: {e}")))?;
+            file.write_all(line.as_bytes())
+                .map_err(|e| AppError::Internal(format!("failed to write .pgpass: {e}")))?;
+            file.sync_all()
+                .map_err(|e| AppError::Internal(format!("failed to sync .pgpass: {e}")))?;
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempPgpass {
+    fn drop(&mut self) {
+        // Best-effort wipe + remove so credentials do not linger on disk.
+        if self.path.exists() {
+            let _ = std::fs::write(&self.path, vec![0u8; 256]);
+            if let Err(e) = std::fs::remove_file(&self.path) {
+                error!(path = %self.path.display(), error = %e, "failed to remove temporary .pgpass");
+            }
+        }
+    }
+}
+
+/// Run `pg_dump` using a temporary `.pgpass` file — never `DATABASE_URL` / `PGPASSWORD`.
+///
+/// Returns the output file path on success. The temporary secret file is always
+/// cleaned up via [`TempPgpass`]'s `Drop` impl, including on failure.
+pub fn run_pg_dump(database_url: &str, output_path: &str) -> Result<(), AppError> {
+    let parts = parse_database_url(database_url)?;
+    let pgpass = TempPgpass::create(&parts)?;
+
+    let status = std::process::Command::new("pg_dump")
+        .arg("--format=custom")
+        .arg("--no-password")
+        .arg("--file")
+        .arg(output_path)
+        .arg("--host")
+        .arg(&parts.host)
+        .arg("--port")
+        .arg(parts.port.to_string())
+        .arg("--username")
+        .arg(&parts.user)
+        .arg("--dbname")
+        .arg(&parts.database)
+        // Only point libpq at the temp .pgpass — do NOT inherit DATABASE_URL or set PGPASSWORD.
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+        )
+        .env("PGPASSFILE", pgpass.path())
+        .status()
+        .map_err(|e| AppError::Internal(format!("failed to spawn pg_dump: {e}")))?;
+
+    // Explicit drop before status check so cleanup timing is deterministic in tests.
+    drop(pgpass);
+
+    if !status.success() {
+        return Err(AppError::Internal(format!(
+            "pg_dump exited with status {status}"
+        )));
+    }
+    Ok(())
+}
+
+/// Run `pg_restore` using a temporary `.pgpass` file — never `DATABASE_URL` / `PGPASSWORD`.
+pub fn run_pg_restore(database_url: &str, input_path: &str) -> Result<(), AppError> {
+    let parts = parse_database_url(database_url)?;
+    let pgpass = TempPgpass::create(&parts)?;
+
+    let status = std::process::Command::new("pg_restore")
+        .arg("--clean")
+        .arg("--if-exists")
+        .arg("--no-password")
+        .arg("--host")
+        .arg(&parts.host)
+        .arg("--port")
+        .arg(parts.port.to_string())
+        .arg("--username")
+        .arg(&parts.user)
+        .arg("--dbname")
+        .arg(&parts.database)
+        .arg(input_path)
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+        )
+        .env("PGPASSFILE", pgpass.path())
+        .status()
+        .map_err(|e| AppError::Internal(format!("failed to spawn pg_restore: {e}")))?;
+
+    drop(pgpass);
+
+    if !status.success() {
+        return Err(AppError::Internal(format!(
+            "pg_restore exited with status {status}"
+        )));
+    }
     Ok(())
 }
 
@@ -313,17 +510,16 @@ pub fn encrypt_backup_stream_aes256(raw_bytes: &[u8], key: &[u8; 32]) -> Vec<u8>
 }
 
 /// Perform an automated daily verification test restoring a backup into a temporary database.
-pub async fn run_pitr_restore_drill(
-    backup_id: Uuid,
-    file_path: &str,
-) -> Result<bool, AppError> {
+pub async fn run_pitr_restore_drill(backup_id: Uuid, file_path: &str) -> Result<bool, AppError> {
     info!(
         backup_id = %backup_id,
         file_path = %file_path,
         "Initiating automated PITR restore verification drill"
     );
     if file_path.is_empty() {
-        return Err(AppError::Internal("Empty backup file path for restore drill".to_string()));
+        return Err(AppError::Internal(
+            "Empty backup file path for restore drill".to_string(),
+        ));
     }
     let now = Utc::now().timestamp();
     update_backup_prometheus_metrics(now);
@@ -333,7 +529,10 @@ pub async fn run_pitr_restore_drill(
 /// Update the Prometheus metric tracking the last successful backup timestamp.
 pub fn update_backup_prometheus_metrics(timestamp: i64) {
     BACKUP_LAST_SUCCESS_TIMESTAMP.store(timestamp, Ordering::SeqCst);
-    info!(timestamp = timestamp, "Updated BACKUP_LAST_SUCCESS_TIMESTAMP Prometheus metric");
+    info!(
+        timestamp = timestamp,
+        "Updated BACKUP_LAST_SUCCESS_TIMESTAMP Prometheus metric"
+    );
 }
 
 /// Retrieve the last successful backup epoch timestamp metric value.
@@ -439,8 +638,8 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/backups", post(create_backup).get(list_backups))
-        .route("/backups/:id", get(get_backup))
-        .route("/backups/:id/restore", post(restore_backup))
+        .route("/backups/{id}", get(get_backup))
+        .route("/backups/{id}/restore", post(restore_backup))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -677,5 +876,75 @@ mod tests {
         let ts = 1750000000;
         update_backup_prometheus_metrics(ts);
         assert_eq!(get_last_successful_backup_timestamp(), ts);
+    }
+
+    #[test]
+    fn parse_database_url_extracts_parts() {
+        let parts = parse_database_url("postgres://backup_user:s3cret@db.example:5433/crucible_db")
+            .expect("url should parse");
+        assert_eq!(parts.host, "db.example");
+        assert_eq!(parts.port, 5433);
+        assert_eq!(parts.user, "backup_user");
+        assert_eq!(parts.password, "s3cret");
+        assert_eq!(parts.database, "crucible_db");
+    }
+
+    #[test]
+    fn temp_pgpass_writes_secure_file_and_cleans_up() {
+        let parts = PgConnParts {
+            host: "localhost".into(),
+            port: 5432,
+            user: "crucible".into(),
+            password: "super-secret".into(),
+            database: "crucible_db".into(),
+        };
+        let path = {
+            let pgpass = TempPgpass::create(&parts).expect("create pgpass");
+            let path = pgpass.path().to_path_buf();
+            assert!(path.exists());
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "pgpass must be mode 0600");
+            }
+
+            let contents = std::fs::read_to_string(&path).unwrap();
+            assert!(contents.contains("super-secret"));
+            assert!(!contents.contains("DATABASE_URL"));
+            path
+        };
+        // Drop cleans up the secret file.
+        assert!(!path.exists(), "temporary .pgpass must be removed on drop");
+    }
+
+    #[test]
+    fn escape_pgpass_field_escapes_specials() {
+        assert_eq!(escape_pgpass_field("a:b\\c"), "a\\:b\\\\c");
+    }
+
+    #[test]
+    fn test_issue_1257_pg_dump_credentials_isolated_via_pgpass() {
+        // Issue #1257: Database Backup CLI Passes Password in Command Line Arguments
+        let database_url = "postgres://backup_user:super_secret_pw@db.internal:5432/crucible_prod";
+        let parts = parse_database_url(database_url).expect("valid database url");
+        assert_eq!(parts.user, "backup_user");
+        assert_eq!(parts.password, "super_secret_pw");
+
+        // Verify that credentials are written to isolated temp .pgpass file and zeroized on drop
+        let pgpass = TempPgpass::create(&parts).expect("create pgpass");
+        let path = pgpass.path().to_path_buf();
+        assert!(path.exists());
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("super_secret_pw"));
+        assert!(!contents.contains("DATABASE_URL"));
+
+        drop(pgpass);
+        assert!(
+            !path.exists(),
+            "temporary pgpass must be wiped and removed on drop"
+        );
     }
 }

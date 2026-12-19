@@ -21,7 +21,7 @@ pub use dlq::{DeadLetterJob, DeadLetterQueue};
 pub use executor::TaskExecutor;
 pub use health::WorkerHealthMonitor;
 pub use progress::JobProgressTracker;
-pub use scheduler::{Scheduler, SchedulerHandle, JobContext, JobHandler, JobDefinition};
+pub use scheduler::{JobContext, JobDefinition, JobHandler, Scheduler, SchedulerHandle};
 pub use webhook::WebhookDispatcherWorker;
 
 use std::sync::Arc;
@@ -36,6 +36,12 @@ pub struct ShutdownCoordinator {
     active_tasks: Arc<tokio::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
+impl Default for ShutdownCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ShutdownCoordinator {
     pub fn new() -> Self {
         let (tx, _) = watch::channel(false);
@@ -48,6 +54,16 @@ impl ShutdownCoordinator {
     /// Returns a receiver to monitor shutdown signal.
     pub fn subscribe(&self) -> watch::Receiver<bool> {
         self.shutdown_tx.subscribe()
+    }
+
+    /// Returns true if graceful shutdown has already been initiated.
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    /// Broadcasts shutdown signal to all background workers without waiting.
+    pub fn signal_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
     }
 
     /// Register a handle of a running background task.
@@ -65,10 +81,13 @@ impl ShutdownCoordinator {
             let _ = handle.await;
         });
 
-        info!("Waiting for active jobs to complete (grace period: {:?})...", grace_period);
+        info!(
+            "Waiting for active jobs to complete (grace period: {:?})...",
+            grace_period
+        );
         let wait_all = futures_util::future::join_all(futures);
 
-        if let Err(_) = tokio::time::timeout(grace_period, wait_all).await {
+        if tokio::time::timeout(grace_period, wait_all).await.is_err() {
             warn!("Grace period exceeded. Some tasks did not finish in time.");
         } else {
             info!("All registered tasks completed successfully.");
@@ -113,7 +132,7 @@ mod shutdown_tests {
         let coordinator = ShutdownCoordinator::new();
         let job_completed = Arc::new(AtomicBool::new(false));
         let job_completed_clone = job_completed.clone();
-        let mut rx = coordinator.subscribe();
+        let rx = coordinator.subscribe();
 
         let handle = tokio::spawn(async move {
             loop {
@@ -127,7 +146,9 @@ mod shutdown_tests {
         });
 
         coordinator.register(handle).await;
-        coordinator.shutdown_with_grace(Duration::from_millis(200)).await;
+        coordinator
+            .shutdown_with_grace(Duration::from_millis(200))
+            .await;
 
         assert!(job_completed.load(Ordering::SeqCst));
     }

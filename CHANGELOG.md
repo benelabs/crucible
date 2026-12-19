@@ -1,3 +1,9 @@
+## [1.42.0](https://github.com/benelabs/crucible/compare/v1.41.0...v1.42.0) (2026-12-19)
+
+### Features
+
+* **backend:** add audit_logs migration, ordered ws broadcast, p95/p99 histograms, and session cleanup ([#1572](https://github.com/benelabs/crucible/issues/1572)) ([ba0d79c](https://github.com/benelabs/crucible/commit/ba0d79c48de28b268b6c0065ed847150f34902ad))
+
 ## [1.41.0](https://github.com/benelabs/crucible/compare/v1.40.0...v1.41.0) (2026-12-19)
 
 ### Features

@@ -41,6 +41,7 @@ members = [
     "examples/smart-wallet",
     "examples/vault",
     "examples/yield-vault",
+    "examples/access-controlled-treasury",
     "examples/upgradeable-contract",
     "examples/contract-factory",
     "examples/multisig-wallet",

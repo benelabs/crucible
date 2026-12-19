@@ -10,30 +10,26 @@ ADRs document important architectural decisions, including the context, alternat
 |-----|-------|--------|
 | [0001](0001-record-architecture-decisions.md) | Record Architecture Decisions | Accepted |
 
-## Template
+## Creating a New ADR
 
-To propose a new ADR, create a new file `docs/adr/NNNN-title-with-dashes.md` following the template below:
+1. Copy [`TEMPLATE.md`](TEMPLATE.md) to a new file `docs/adr/NNNN-title-with-dashes.md`,
+   where `NNNN` is the next sequential number.
+2. Fill in every section of the template.
+3. Add a row to the index table above.
+4. Open a pull request; ADRs follow the same review process as code changes.
+5. Once merged, the status moves from **Proposed** to **Accepted**.
 
-```markdown
-# ADR-NNNN: Title
+### Status lifecycle
 
-## Status
-
-[Proposed \| Accepted \| Deprecated \| Superseded]
-
-## Context
-
-Describe the problem, constraints, and forces at play.
-
-## Decision
-
-Describe the chosen approach and why.
-
-## Consequences
-
-Describe trade-offs, benefits, and risks.
-
-## Alternatives Considered
-
-Briefly list alternatives that were explored and why they were not chosen.
 ```
+Proposed → Accepted → Deprecated
+                    ↘ Superseded by ADR-XXXX
+```
+
+### Naming convention
+
+```
+docs/adr/NNNN-short-title-with-dashes.md
+```
+
+Example: `docs/adr/0002-use-axum-as-http-framework.md`

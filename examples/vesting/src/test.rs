@@ -331,3 +331,53 @@ fn test_initialize_near_max_valid_schedule() {
     env.inner().ledger().set_timestamp(start + cliff + duration);
     assert_eq!(client.vested(), TOTAL);
 }
+
+#[test]
+fn vesting_cliff_and_linear_cost_snapshots() {
+    let env = MockEnv::builder()
+        .with_account("admin", Stroops::xlm(100))
+        .with_account("beneficiary", Stroops::xlm(100))
+        .with_contract::<Vesting>()
+        .track_costs()
+        .build();
+
+    let admin = env.account("admin").address();
+    let beneficiary = env.account("beneficiary").address();
+    let token = MockToken::new(&env, "VEST", 7);
+    token.mint(&admin, TOTAL);
+
+    let vesting_id = env.contract_id::<Vesting>();
+    let client = VestingClient::new(env.inner(), &vesting_id);
+
+    let start = env.timestamp();
+    let cliff = 100;
+    let duration = 1_000;
+
+    let init_cost = env.measure(|| {
+        client.initialize(
+            &admin,
+            &beneficiary,
+            &token.address(),
+            &TOTAL,
+            &start,
+            &cliff,
+            &duration,
+        );
+    });
+    init_cost.assert_snapshot("vesting_initialize");
+
+    // During cliff period: 0 tokens vested
+    env.advance_time(Duration::seconds(cliff - 1));
+    let cliff_cost = env.measure(|| {
+        assert_eq!(client.vested(), 0);
+    });
+    cliff_cost.assert_snapshot("vesting_cliff_query");
+
+    // Midpoint of linear vesting: 50% vested and claimable
+    env.advance_time(Duration::seconds(1 + duration / 2));
+    let claim_cost = env.measure(|| {
+        client.claim();
+    });
+    assert_eq!(token.balance(&beneficiary), TOTAL / 2);
+    claim_cost.assert_snapshot("vesting_linear_claim");
+}

@@ -43,6 +43,10 @@ members = [
     "examples/yield-vault",
     "examples/upgradeable-contract",
     "examples/contract-factory",
+    "examples/multisig-wallet",
+    "examples/storage-rent-optimization",
+    "examples/event-indexed-query",
+    "examples/rate-limited-faucet",
 ]
 exclude = [
     "contracts/supply_chain",
@@ -50,7 +54,7 @@ exclude = [
 resolver = "2"
 
 [workspace.package]
-version = "1.37.4"
+version = "1.38.0"
 edition = "2021"
 rust-version = "1.91.0"
 license = "MIT"

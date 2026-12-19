@@ -1,3 +1,15 @@
+## [1.38.0](https://github.com/benelabs/crucible/compare/v1.37.5...v1.38.0) (2026-12-19)
+
+### Features
+
+* **examples:** add multisig wallet, rent optimization, event-indexed query, and rate-limited faucet ([#1571](https://github.com/benelabs/crucible/issues/1571)) ([1281aaf](https://github.com/benelabs/crucible/commit/1281aaf51ebd4783240c0a3940039f53de4a1c93))
+
+## [1.37.5](https://github.com/benelabs/crucible/compare/v1.37.4...v1.37.5) (2026-12-18)
+
+### Bug Fixes
+
+* capture inner contract events, track account nonces, normalize IPv6 rate-limit keys, and add API key rotation ([#1521](https://github.com/benelabs/crucible/issues/1521), [#1522](https://github.com/benelabs/crucible/issues/1522), [#1527](https://github.com/benelabs/crucible/issues/1527), [#1528](https://github.com/benelabs/crucible/issues/1528)) ([#1566](https://github.com/benelabs/crucible/issues/1566)) ([0a8f633](https://github.com/benelabs/crucible/commit/0a8f63359050f1652373727eaa87adf5bc1153c8))
+
 ## [1.37.4](https://github.com/benelabs/crucible/compare/v1.37.3...v1.37.4) (2026-12-17)
 
 ### Bug Fixes

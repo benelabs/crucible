@@ -389,6 +389,8 @@ pub struct MockEnv {
     /// Contract error code → `#[contracterror]` variant names, used to
     /// demangle `Error(Contract, #N)` reverts.
     error_registry: Rc<RefCell<ErrorRegistry>>,
+    /// Sequential per-account transaction nonces for replay-protection modeling.
+    account_nonces: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 // Location: contracts/crucible/src/env.rs // Production requirement: Comprehensive Error Variant & Panic Reason Demangler
@@ -1267,9 +1269,8 @@ impl MockEnv {
         contract_ids: &[&Address],
     ) -> SorobanVec<(Address, SorobanVec<Val>, Val)> {
         use soroban_sdk::xdr::{self, ScAddress};
-        let all_events = self.inner.events().all();
         let mut result = SorobanVec::new(&self.inner);
-        for event in all_events.events() {
+        for event in self.visible_host_events() {
             if let Some(ref id) = event.contract_id {
                 let sc_addr = ScAddress::Contract(id.clone());
                 let addr = Address::from_val(&self.inner, &sc_addr);
@@ -1286,19 +1287,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics wrapped in ergonomic [`EventMatches`].
     ///
-    /// Updated for Soroban SDK v25.x ContractEvents compatibility and programmatic inspection ergonomics.
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_matching<T>(&self, topics: T) -> EventMatches
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut matching = SorobanVec::new(&self.inner);
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1322,32 +1320,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics as typed [`CapturedEvent`] wrappers.
     ///
-    /// This keeps the low-level [`events_matching`](Self::events_matching) available
-    /// for advanced users while providing an ergonomic path to decode event data into
-    /// concrete Rust types via [`CapturedEvent::data_as`].
-    ///
-    /// ```ignore
-    /// use crucible::prelude::*;
-    /// use soroban_sdk::symbol_short;
-    ///
-    /// // After invoking a contract that emits `(symbol_short!("minted"),)` with i128 data:
-    /// let events: Vec<CapturedEvent> = env.events_parsed((symbol_short!("minted"),));
-    /// assert_eq!(events.len(), 1);
-    /// let amount: i128 = events[0].data_as();
-    /// assert_eq!(amount, 1_000);
-    /// ```
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_parsed<T>(&self, topics: T) -> std::vec::Vec<CapturedEvent>
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut parsed = Vec::new();
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1372,6 +1354,63 @@ impl MockEnv {
             }
         }
         parsed
+    }
+
+    /// Returns the current sequential nonce for `account` (defaults to `0`).
+    pub fn account_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        *self.account_nonces.borrow().get(&key).unwrap_or(&0)
+    }
+
+    /// Sets the sequential nonce for `account` explicitly.
+    pub fn set_account_nonce(&self, account: &Address, nonce: u64) {
+        self.account_nonces
+            .borrow_mut()
+            .insert(format!("{account:?}"), nonce);
+    }
+
+    /// Returns the current nonce for `account` and advances it by `1`.
+    pub fn next_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        let next = current
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::next_nonce");
+        nonces.insert(key, next);
+        current
+    }
+
+    /// Increments the nonce for `account` by `1` and returns the new nonce.
+    pub fn increment_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let next = nonces
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::increment_nonce");
+        nonces.insert(key, next);
+        next
+    }
+
+    /// Validates that `account`'s current nonce equals `expected_nonce`,
+    /// advancing it by `1` on success or returning a descriptive error on mismatch.
+    pub fn consume_nonce(&self, account: &Address, expected_nonce: u64) -> Result<u64, String> {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        if current != expected_nonce {
+            return Err(format!(
+                "invalid account nonce: expected {current}, got {expected_nonce}"
+            ));
+        }
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| "account nonce overflow".to_string())?;
+        nonces.insert(key, next);
+        Ok(next)
     }
 
     /// Set the XLM token address for the environment.
@@ -1703,6 +1742,7 @@ impl MockEnv {
             // the fork never collide with names copied from the original.
             unnamed_account_counter: Rc::new(Cell::new(self.unnamed_account_counter.get())),
             error_registry: Rc::new(RefCell::new(self.error_registry.borrow().clone())),
+            account_nonces: Rc::new(RefCell::new(self.account_nonces.borrow().clone())),
         }
     }
 
@@ -2267,6 +2307,7 @@ impl Default for MockEnv {
             event_rollback,
             unnamed_account_counter: Rc::new(Cell::new(0)),
             error_registry: Rc::new(RefCell::new(ErrorRegistry::new())),
+            account_nonces: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }

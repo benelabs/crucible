@@ -71,6 +71,7 @@ pub fn format_structured_log(
 
 /// Middleware to log HTTP requests and responses with PII sanitization and structured JSON output.
 use crate::api::handlers::profiling::AppState;
+use crate::api::middleware::request_id::{RequestId, REQUEST_ID_HEADER};
 use crate::services::http_metrics::http_metrics;
 use crate::services::tracing::TracingService;
 use axum::{
@@ -129,15 +130,30 @@ pub async fn logging_middleware(
         .unwrap_or_else(|| uri.path());
     let metric_route = crate::services::http_metrics::normalize_route(raw_route);
 
+    let request_id = request
+        .extensions()
+        .get::<RequestId>()
+        .map(|id| id.0.clone())
+        .or_else(|| {
+            request
+                .headers()
+                .get(REQUEST_ID_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let sanitized_request_id = sanitize_for_log(&request_id);
+
     let request_target = sanitize_for_log(&sanitize_uri_for_log(&uri));
     let path = sanitize_for_log(uri.path());
     let span = TracingService::http_request_span(method.as_str(), &path, None);
+    span.record("request_id", sanitized_request_id.as_str());
     TracingService::extract_and_attach_trace_context(request.headers(), &span);
 
     let value = span.clone();
     async move {
         // Log the incoming request
-        tracing::debug!(target = %request_target, "Incoming request");
+        tracing::debug!(request_id = %sanitized_request_id, target = %request_target, "Incoming request");
 
         let response = next.run(request).await;
 
@@ -152,6 +168,7 @@ pub async fn logging_middleware(
 
         // Log the response
         tracing::info!(
+            request_id = %sanitized_request_id,
             latency_ms = latency.as_millis(),
             status = status.as_u16(),
             target = %request_target,
@@ -161,7 +178,8 @@ pub async fn logging_middleware(
 
         // Format structured log message with secret key & credential sanitization
         let raw_log = format!(
-            "{} {} finished with {} in {:?}",
+            "[request_id={}] {} {} finished with {} in {:?}",
+            sanitized_request_id,
             sanitize_for_log(method.as_str()),
             request_target,
             status,
@@ -348,5 +366,52 @@ mod tests {
         assert!(sanitized.contains("[REDACTED_SECRET_KEY]"));
         assert!(!sanitized.contains("token_xyz"));
         assert!(!sanitized.contains("SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBB"));
+    }
+
+    #[tokio::test]
+    async fn test_request_id_propagates_through_logging_middleware_to_aggregator() {
+        use axum::{routing::get, Router};
+        use tower::ServiceExt;
+
+        let config = Arc::new(crate::config::reload::ConfigManager::new(
+            crate::config::AppConfig::default(),
+        ));
+        let (log_aggregator, mut log_rx) = LogAggregator::new();
+        let state = Arc::new(AppState {
+            db: None,
+            metrics_exporter: Arc::new(MetricsExporter::new()),
+            error_manager: Arc::new(ErrorManager::new()),
+            config_manager: config,
+            log_aggregator: Arc::new(log_aggregator),
+            contract_benchmark_service: Arc::new(ContractBenchmarkService::new()),
+            redis: redis::Client::open("redis://127.0.0.1:6379").unwrap(),
+        });
+
+        let app = Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .layer(axum::middleware::from_fn_with_state(state, logging_middleware))
+            .layer(axum::middleware::from_fn(
+                crate::api::middleware::request_id::request_id_middleware,
+            ));
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ping")
+                    .header(REQUEST_ID_HEADER, "req-trace-999")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        assert_eq!(res.headers().get(REQUEST_ID_HEADER).unwrap(), "req-trace-999");
+
+        let entry = tokio::time::timeout(std::time::Duration::from_secs(2), log_rx.recv())
+            .await
+            .expect("expected log entry")
+            .expect("channel open");
+        assert!(entry.message.contains("request_id=req-trace-999"));
     }
 }

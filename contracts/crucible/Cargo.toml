@@ -33,7 +33,7 @@ std = [
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 soroban-sdk = { version = "28", default-features = false }
-soroban-env-host = { version = "28.0.2", features = ["testutils"], optional = true }
+soroban-env-host = { version = "30.0.1", features = ["testutils"], optional = true }
 crucible-macros = { workspace = true, optional = true }
 ed25519-dalek = { version = "2.1", features = ["rand_core"], optional = true }
 k256 = { version = "0.13", features = ["ecdsa", "arithmetic", "pkcs8"], optional = true }

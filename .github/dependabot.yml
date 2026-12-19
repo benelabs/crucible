@@ -1,5 +1,6 @@
 version: 2
 updates:
+  # The root Cargo workspace covers its member crates.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
@@ -10,8 +11,9 @@ updates:
     schedule:
       interval: "weekly"
 
+  # This crate is explicitly excluded from the root workspace.
   - package-ecosystem: "cargo"
-    directory: "/contracts"
+    directory: "/contracts/supply_chain"
     schedule:
       interval: "weekly"
 

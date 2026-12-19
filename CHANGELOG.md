@@ -1,3 +1,9 @@
+## [1.43.0](https://github.com/benelabs/crucible/compare/v1.42.0...v1.43.0) (2026-12-19)
+
+### Features
+
+* add checklist ([#1576](https://github.com/benelabs/crucible/issues/1576)) ([3b258d8](https://github.com/benelabs/crucible/commit/3b258d8d0cd8a14a22ba2dcdda9eb054939f4c6f))
+
 ## [1.42.0](https://github.com/benelabs/crucible/compare/v1.41.0...v1.42.0) (2026-12-19)
 
 ### Features

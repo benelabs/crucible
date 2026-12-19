@@ -7,7 +7,7 @@
 //! test utilities. They are intended exclusively for use in `#[cfg(test)]`
 //! contexts on the host and are not available inside contract WASM builds.
 
-use crate::account::AccountHandle;
+use crate::account::{AccountBuilder, AccountHandle};
 use crate::assertions::RevertAssertion;
 use crate::checkpoint::{CheckpointId, CheckpointStack, CheckpointStats};
 use crate::cost::CostReport;
@@ -678,6 +678,48 @@ impl MockEnv {
         AccountHandle::new(self.clone(), name.to_string(), address)
     }
 
+    /// Creates and XLM-funds multiple named accounts in one call.
+    ///
+    /// Returns handles in the same order as the input. All account names are
+    /// checked for duplicates before any accounts are created.
+    ///
+    /// # Panics
+    /// Panics if a name is already registered or appears more than once in the
+    /// input.
+    pub fn create_accounts<I, N>(&self, accounts: I) -> Vec<AccountHandle>
+    where
+        I: IntoIterator<Item = (N, Stroops)>,
+        N: Into<String>,
+    {
+        let accounts: Vec<_> = accounts
+            .into_iter()
+            .map(|(name, balance)| (name.into(), balance))
+            .collect();
+        let mut names = HashMap::new();
+        {
+            let registered = self.accounts.borrow();
+            for (name, _) in &accounts {
+                if registered.contains_key(name) || names.insert(name, ()).is_some() {
+                    panic!("Account '{}' already registered. Use a unique name.", name);
+                }
+            }
+        }
+
+        if !accounts.is_empty() {
+            MockToken::xlm(self);
+        }
+
+        accounts
+            .into_iter()
+            .map(|(name, balance)| {
+                AccountBuilder::new(self)
+                    .name(&name)
+                    .fund_xlm(balance)
+                    .build()
+            })
+            .collect()
+    }
+
     /// Get a registered mock token by symbol.
     ///
     /// # Panics
@@ -1117,6 +1159,25 @@ impl MockEnv {
         self.contract_ids
             .borrow_mut()
             .insert(type_name.to_string(), address);
+    }
+
+    /// Simulates replacing the executable registered at a contract address.
+    ///
+    /// `replacement` can be a contract type or Wasm bytes. This uses Soroban's
+    /// test-only re-registration API, which invokes the replacement
+    /// constructor; on-chain Wasm upgrades do not run the constructor.
+    pub fn simulate_contract_upgrade<C, A>(
+        &self,
+        contract_id: &Address,
+        replacement: C,
+        constructor_args: A,
+    ) -> Address
+    where
+        C: Register,
+        A: soroban_sdk::ConstructorArgs,
+    {
+        self.inner
+            .register_at(contract_id, replacement, constructor_args)
     }
 
     /// Returns all events emitted during the test.
@@ -2514,6 +2575,24 @@ mod extra_tests {
         }
     }
 
+    #[soroban_sdk::contract]
+    #[derive(Default)]
+    struct ReplacementContract;
+
+    #[contractimpl]
+    impl ReplacementContract {
+        pub fn get(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("val"))
+                .unwrap_or(0)
+        }
+
+        pub fn version() -> u32 {
+            2
+        }
+    }
+
     #[test]
     fn test_clone_shares_accounts() {
         let env = MockEnv::builder()
@@ -2691,6 +2770,22 @@ mod extra_tests {
         assert_eq!(client.increment(), 11);
         assert_eq!(client.increment(), 12);
         assert_eq!(client.get(), 12);
+    }
+
+    #[test]
+    fn test_simulate_contract_upgrade_replaces_contract_at_address() {
+        let env = MockEnv::default();
+        let addr = Address::generate(&env.inner);
+        TestContract::default().register(&env.inner, Some(&addr), ());
+        let client = TestContractClient::new(&env.inner, &addr);
+        client.initialize(&42);
+
+        let upgraded_addr = env.simulate_contract_upgrade(&addr, ReplacementContract, ());
+        let upgraded_client = ReplacementContractClient::new(&env.inner, &upgraded_addr);
+
+        assert_eq!(upgraded_addr, addr);
+        assert_eq!(upgraded_client.version(), 2);
+        assert_eq!(upgraded_client.get(), 42);
     }
 }
 

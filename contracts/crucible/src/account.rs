@@ -178,6 +178,34 @@ mod tests {
     }
 
     #[test]
+    fn test_mock_env_create_accounts_funds_and_registers_batch() {
+        let env = MockEnv::default();
+        let accounts =
+            env.create_accounts([("alice", Stroops::xlm(100)), ("bob", Stroops::xlm(50))]);
+
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].name(), "alice");
+        assert_eq!(accounts[0].xlm_balance(), Stroops::xlm(100).as_stroops());
+        assert_eq!(accounts[1].name(), "bob");
+        assert_eq!(accounts[1].xlm_balance(), Stroops::xlm(50).as_stroops());
+        assert_eq!(env.account("alice").address(), accounts[0].address());
+        assert_eq!(env.account("bob").address(), accounts[1].address());
+    }
+
+    #[test]
+    fn test_mock_env_create_accounts_rejects_duplicate_batch_before_creation() {
+        let env = MockEnv::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.create_accounts([("alice", Stroops::xlm(100)), ("alice", Stroops::xlm(50))])
+        }));
+
+        assert!(result.is_err());
+        let accounts = env.create_accounts([("alice", Stroops::xlm(100))]);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].xlm_balance(), Stroops::xlm(100).as_stroops());
+    }
+
+    #[test]
     fn test_token_transfer_between_accounts() {
         let env = MockEnv::builder()
             .with_account("alice", Stroops::xlm(100))

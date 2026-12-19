@@ -162,6 +162,38 @@ struct CostSnapshot {
 }
 
 #[cfg(feature = "snapshots")]
+#[derive(Serialize)]
+struct CostMetrics {
+    instructions: u64,
+    memory_bytes: u64,
+    fee_stroops: i128,
+}
+
+#[cfg(feature = "snapshots")]
+#[derive(Serialize)]
+struct MetricChange {
+    delta: i128,
+    percent_change: Option<f64>,
+}
+
+#[cfg(feature = "snapshots")]
+#[derive(Serialize)]
+struct CostSnapshotDiff {
+    name: String,
+    baseline: CostMetrics,
+    current: CostMetrics,
+    diff: CostMetricChanges,
+}
+
+#[cfg(feature = "snapshots")]
+#[derive(Serialize)]
+struct CostMetricChanges {
+    instructions: MetricChange,
+    memory_bytes: MetricChange,
+    fee_stroops: MetricChange,
+}
+
+#[cfg(feature = "snapshots")]
 impl CostReport {
     /// Assert that this report's costs are within 5% of a saved snapshot.
     ///
@@ -244,6 +276,81 @@ impl CostReport {
             check_i128_within_tolerance("fee_stroops", saved.fee_stroops, fee, tolerance, name);
         }
     }
+
+    /// Returns a JSON diff between this report and its saved cost snapshot.
+    ///
+    /// The output contains baseline and current metrics, along with signed
+    /// absolute and percentage changes. Percentage changes are `null` when
+    /// the baseline metric is zero.
+    ///
+    /// **Requires the `snapshots` feature (which implies `std`).**
+    pub fn diff_snapshot_json(&self, name: &str) -> std::io::Result<String> {
+        use std::fs;
+        use std::io::{Error, ErrorKind};
+        use std::path::PathBuf;
+
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
+        let snap_path = PathBuf::from(&manifest_dir)
+            .join("test_snapshots")
+            .join("cost")
+            .join(format!("{}.json", name));
+        let contents = fs::read_to_string(&snap_path)?;
+        let saved: CostSnapshot = serde_json::from_str(&contents).map_err(|error| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("failed to parse cost snapshot '{}': {}", name, error),
+            )
+        })?;
+
+        let diff = CostSnapshotDiff {
+            name: name.to_string(),
+            baseline: CostMetrics {
+                instructions: saved.instructions,
+                memory_bytes: saved.memory_bytes,
+                fee_stroops: saved.fee_stroops,
+            },
+            current: CostMetrics {
+                instructions: self.instructions,
+                memory_bytes: self.memory,
+                fee_stroops: self.fee_stroops(),
+            },
+            diff: CostMetricChanges {
+                instructions: metric_change(saved.instructions.into(), self.instructions.into())?,
+                memory_bytes: metric_change(saved.memory_bytes.into(), self.memory.into())?,
+                fee_stroops: metric_change(saved.fee_stroops, self.fee_stroops())?,
+            },
+        };
+
+        serde_json::to_string_pretty(&diff).map_err(|error| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "failed to serialize cost snapshot diff '{}': {}",
+                    name, error
+                ),
+            )
+        })
+    }
+}
+
+#[cfg(feature = "snapshots")]
+fn metric_change(baseline: i128, current: i128) -> std::io::Result<MetricChange> {
+    let delta = current.checked_sub(baseline).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "cost metric delta exceeds the supported integer range",
+        )
+    })?;
+    let percent_change = if baseline == 0 {
+        None
+    } else {
+        Some(delta as f64 / baseline as f64 * 100.0)
+    };
+
+    Ok(MetricChange {
+        delta,
+        percent_change,
+    })
 }
 
 #[cfg(feature = "snapshots")]
@@ -353,6 +460,44 @@ mod tests {
             assert_eq!(parsed.memory_bytes, 2000);
             assert_eq!(parsed.fee_stroops, 10);
         }
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[test]
+    fn test_diff_snapshot_json_reports_signed_changes() {
+        use std::fs;
+        use std::path::PathBuf;
+
+        let snap_name = "json_diff_output";
+        let snap_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("test_snapshots")
+            .join("cost");
+        let snap_path = snap_dir.join(format!("{snap_name}.json"));
+
+        fs::create_dir_all(&snap_dir).unwrap();
+        let snapshot = super::CostSnapshot {
+            name: snap_name.to_string(),
+            instructions: 1_000,
+            memory_bytes: 500,
+            fee_stroops: 0,
+        };
+        fs::write(&snap_path, serde_json::to_string(&snapshot).unwrap()).unwrap();
+
+        let report = CostReport::new_with_fee_estimate(1_100, 450, 10);
+        let json = report.diff_snapshot_json(snap_name).unwrap();
+        let diff: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(diff["name"], snap_name);
+        assert_eq!(diff["baseline"]["instructions"], 1_000);
+        assert_eq!(diff["current"]["instructions"], 1_100);
+        assert_eq!(diff["diff"]["instructions"]["delta"], 100);
+        assert_eq!(diff["diff"]["instructions"]["percent_change"], 10.0);
+        assert_eq!(diff["diff"]["memory_bytes"]["delta"], -50);
+        assert_eq!(diff["diff"]["memory_bytes"]["percent_change"], -10.0);
+        assert_eq!(diff["diff"]["fee_stroops"]["delta"], 10);
+        assert!(diff["diff"]["fee_stroops"]["percent_change"].is_null());
+
+        fs::remove_file(snap_path).unwrap();
     }
 
     #[cfg(feature = "snapshots")]

@@ -493,6 +493,69 @@ pub fn assert_emitted_event(
     }
 }
 
+/// Core assertion helper for `assert_emitted_with_topics!`.
+///
+/// Unlike `assert_emitted!`, this requires the full topic sequence to match.
+pub fn assert_emitted_event_with_topics(
+    env: &soroban_sdk::Env,
+    contract: Option<&soroban_sdk::Address>,
+    expected_topics: soroban_sdk::Vec<soroban_sdk::Val>,
+    expected_data: Option<soroban_sdk::Val>,
+) {
+    use soroban_env_host::Compare as _;
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::xdr::{self, ScAddress};
+    use soroban_sdk::FromVal as _;
+    use soroban_sdk::IntoVal as _;
+
+    let all_events = env.events().all();
+    for event in all_events.events() {
+        let Some(hash) = event.contract_id.as_ref() else {
+            continue;
+        };
+        let sc_addr = ScAddress::Contract(hash.clone());
+        let event_contract = soroban_sdk::Address::from_val(env, &sc_addr);
+        if contract.is_some_and(|expected| expected != &event_contract) {
+            continue;
+        }
+
+        let xdr::ContractEventBody::V0(ref body) = event.body;
+        let event_topics: soroban_sdk::Vec<soroban_sdk::Val> = body.topics.clone().into_val(env);
+        if event_topics.len() != expected_topics.len()
+            || !expected_topics
+                .iter()
+                .zip(event_topics.iter())
+                .all(|(expected, actual)| {
+                    env.compare(&expected, &actual) == Ok(core::cmp::Ordering::Equal)
+                })
+        {
+            continue;
+        }
+
+        let event_data: soroban_sdk::Val = body.data.clone().into_val(env);
+        if expected_data.as_ref().is_some_and(|expected| {
+            env.compare(&event_data, expected) != Ok(core::cmp::Ordering::Equal)
+        }) {
+            continue;
+        }
+
+        return;
+    }
+
+    panic!(
+        "assert_emitted_with_topics! failed: no event matched the exact topics.\n\
+         \n\
+         Contract       : {contract:?}\n\
+         Expected topics: {topics:?}\n\
+         Expected data  : {data:?}\n\
+         Total events emitted in env: {total_count}",
+        contract = contract,
+        topics = expected_topics,
+        data = expected_data,
+        total_count = all_events.events().len(),
+    );
+}
+
 /// Core assertion helper for `assert_not_emitted!`.
 ///
 /// Panics if any event was emitted in `env`.

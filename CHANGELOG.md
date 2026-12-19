@@ -1,3 +1,15 @@
+## [1.44.0](https://github.com/benelabs/crucible/compare/v1.43.0...v1.44.0) (2026-12-19)
+
+### Features
+
+* add cost, upgrade, account, and event helpers ([#1573](https://github.com/benelabs/crucible/issues/1573)) ([87b6f46](https://github.com/benelabs/crucible/commit/87b6f46797be4eb0bfc6f3085500b1915c3d08f6))
+* **backend:** make idempotency route-configurable, add GraphQL auth limits, fix Content-Type MIME parsing, accept real profiling payloads ([#1579](https://github.com/benelabs/crucible/issues/1579)) ([31f38d8](https://github.com/benelabs/crucible/commit/31f38d8420e808dfb598a43d84c8282fbcafec17)), closes [#1445](https://github.com/benelabs/crucible/issues/1445) [#1446](https://github.com/benelabs/crucible/issues/1446) [#1447](https://github.com/benelabs/crucible/issues/1447) [#1448](https://github.com/benelabs/crucible/issues/1448) [#1447](https://github.com/benelabs/crucible/issues/1447) [#1448](https://github.com/benelabs/crucible/issues/1448)
+* **frontend:** add admin guards, docs viewer, and resilient reconnects ([#1575](https://github.com/benelabs/crucible/issues/1575)) ([80ffc6d](https://github.com/benelabs/crucible/commit/80ffc6de0bbda1ad6237b78b8627095b6392b68b))
+
+### Bug Fixes
+
+* **docs:** consolidate OpenAPI definitions, add ADR template, document issue triage, and add contract lifecycle integration test ([#1578](https://github.com/benelabs/crucible/issues/1578)) ([911fb41](https://github.com/benelabs/crucible/commit/911fb418aa3c3ad168be08e0cb60a87f6efec0cf)), closes [#1449](https://github.com/benelabs/crucible/issues/1449) [#1559](https://github.com/benelabs/crucible/issues/1559) [#1561](https://github.com/benelabs/crucible/issues/1561) [#1562](https://github.com/benelabs/crucible/issues/1562)
+
 ## [1.43.0](https://github.com/benelabs/crucible/compare/v1.42.0...v1.43.0) (2026-12-19)
 
 ### Features

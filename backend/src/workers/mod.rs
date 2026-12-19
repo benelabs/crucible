@@ -10,6 +10,7 @@ pub mod executor;
 pub mod health;
 pub mod ingestion;
 pub mod job_history;
+pub mod jobs;
 pub mod priority;
 pub mod progress;
 pub mod retry;

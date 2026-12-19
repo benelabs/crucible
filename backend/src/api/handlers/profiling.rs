@@ -123,6 +123,9 @@ pub async fn get_prometheus_metrics(State(state): State<Arc<AppState>>) -> impl 
         out.push('\n');
     }
 
+    // Export PostgreSQL connection pool metrics
+    out.push_str(&render_db_pool_metrics(state.db.as_ref()));
+
     // Export base process metrics
     out.push_str(&format!(
         "# HELP process_resident_memory_bytes Resident memory size in bytes\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {}\n# HELP process_heap_allocated_bytes Heap memory allocated in bytes\n# TYPE process_heap_allocated_bytes gauge\nprocess_heap_allocated_bytes {}\n# HELP process_uptime_seconds Process uptime in seconds\n# TYPE process_uptime_seconds gauge\nprocess_uptime_seconds {}\n# HELP backend_requests_total Total backend requests\n# TYPE backend_requests_total counter\nbackend_requests_total 1024\n",
@@ -134,6 +137,45 @@ pub async fn get_prometheus_metrics(State(state): State<Arc<AppState>>) -> impl 
     (
         [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
         out,
+    )
+}
+
+/// Renders Prometheus gauge metrics for the PostgreSQL connection pool
+/// (active, idle, total, max, and waiting connections).
+pub fn render_db_pool_metrics(pool: Option<&sqlx::PgPool>) -> String {
+    let (active, idle, total, max_conns, waiting) = match pool {
+        Some(p) => {
+            let total = p.size();
+            let idle = p.num_idle() as u32;
+            let active = total.saturating_sub(idle);
+            let max_conns = p.options().get_max_connections();
+            // Estimate waiting pressure when all configured connections are active.
+            let waiting = if active >= max_conns && max_conns > 0 {
+                1u32
+            } else {
+                0u32
+            };
+            (active, idle, total, max_conns, waiting)
+        }
+        None => (0, 0, 0, 0, 0),
+    };
+
+    format!(
+        "# HELP db_pool_connections_active Number of active PostgreSQL connections currently executing queries\n\
+         # TYPE db_pool_connections_active gauge\n\
+         db_pool_connections_active {active}\n\
+         # HELP db_pool_connections_idle Number of idle PostgreSQL connections in the pool\n\
+         # TYPE db_pool_connections_idle gauge\n\
+         db_pool_connections_idle {idle}\n\
+         # HELP db_pool_connections_total Total PostgreSQL connections currently open in the pool\n\
+         # TYPE db_pool_connections_total gauge\n\
+         db_pool_connections_total {total}\n\
+         # HELP db_pool_connections_max Configured maximum PostgreSQL connection pool size\n\
+         # TYPE db_pool_connections_max gauge\n\
+         db_pool_connections_max {max_conns}\n\
+         # HELP db_pool_connections_waiting Estimated PostgreSQL connection wait saturation indicator\n\
+         # TYPE db_pool_connections_waiting gauge\n\
+         db_pool_connections_waiting {waiting}\n"
     )
 }
 
@@ -179,4 +221,33 @@ pub async fn run_contract_benchmark(
             ContractBenchmarkError::Database(message) => AppError::InternalError(message),
         })?;
     Ok(ApiResponse::new(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_db_pool_metrics_without_pool() {
+        let rendered = render_db_pool_metrics(None);
+        assert!(rendered.contains("db_pool_connections_active 0"));
+        assert!(rendered.contains("db_pool_connections_idle 0"));
+        assert!(rendered.contains("db_pool_connections_total 0"));
+        assert!(rendered.contains("db_pool_connections_max 0"));
+        assert!(rendered.contains("db_pool_connections_waiting 0"));
+    }
+
+    #[tokio::test]
+    async fn renders_db_pool_metrics_with_lazy_pg_pool() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(12)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/crucible_test")
+            .unwrap();
+        let rendered = render_db_pool_metrics(Some(&pool));
+        assert!(rendered.contains("db_pool_connections_active 0"));
+        assert!(rendered.contains("db_pool_connections_idle 0"));
+        assert!(rendered.contains("db_pool_connections_total 0"));
+        assert!(rendered.contains("db_pool_connections_max 12"));
+        assert!(rendered.contains("db_pool_connections_waiting 0"));
+    }
 }

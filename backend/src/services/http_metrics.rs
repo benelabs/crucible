@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use prometheus::{
-    Encoder, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
+    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
 };
 
 /// Check if a path segment is a dynamic parameter (UUID, numeric ID, hex hash, or address).
@@ -75,10 +75,11 @@ pub fn normalize_route(path: &str) -> String {
     result
 }
 
-/// Shared Prometheus metrics for HTTP request instrumentation.
+/// Shared Prometheus metrics for HTTP request instrumentation with p95/p99 tracking.
 pub struct HttpMetrics {
     registry: Registry,
     duration_seconds: HistogramVec,
+    duration_quantiles: GaugeVec,
     requests_total: IntCounterVec,
 }
 
@@ -99,11 +100,19 @@ impl HttpMetrics {
                 "HTTP request duration in seconds",
             )
             .buckets(vec![
-                0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+                0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
             ]),
             &["route", "method", "status"],
         )
         .expect("histogram definition must be valid");
+        let duration_quantiles = GaugeVec::new(
+            Opts::new(
+                "http_request_duration_quantile_seconds",
+                "Estimated p95 and p99 HTTP request duration in seconds per route",
+            ),
+            &["route", "method", "status", "quantile"],
+        )
+        .expect("quantile gauge definition must be valid");
         let requests_total = IntCounterVec::new(
             Opts::new("http_requests_total", "Total HTTP requests"),
             &["route", "method", "status"],
@@ -114,12 +123,16 @@ impl HttpMetrics {
             .register(Box::new(duration_seconds.clone()))
             .expect("duration histogram registration must succeed");
         registry
+            .register(Box::new(duration_quantiles.clone()))
+            .expect("duration quantile registration must succeed");
+        registry
             .register(Box::new(requests_total.clone()))
             .expect("request counter registration must succeed");
 
         Self {
             registry,
             duration_seconds,
+            duration_quantiles,
             requests_total,
         }
     }
@@ -128,12 +141,69 @@ impl HttpMetrics {
     pub fn observe(&self, route: &str, method: &str, status: u16, duration: Duration) {
         let normalized = normalize_route(route);
         let status = status.to_string();
-        self.duration_seconds
-            .with_label_values(&[&normalized, method, &status])
-            .observe(duration.as_secs_f64());
+        let hist = self
+            .duration_seconds
+            .with_label_values(&[normalized.as_str(), method, status.as_str()]);
+        hist.observe(duration.as_secs_f64());
         self.requests_total
-            .with_label_values(&[&normalized, method, &status])
+            .with_label_values(&[normalized.as_str(), method, status.as_str()])
             .inc();
+
+        if let Some(p95) = self.estimate_route_quantile(&normalized, method, &status, 0.95) {
+            self.duration_quantiles
+                .with_label_values(&[normalized.as_str(), method, status.as_str(), "0.95"])
+                .set(p95);
+        }
+        if let Some(p99) = self.estimate_route_quantile(&normalized, method, &status, 0.99) {
+            self.duration_quantiles
+                .with_label_values(&[normalized.as_str(), method, status.as_str(), "0.99"])
+                .set(p99);
+        }
+    }
+
+    /// Estimate a latency quantile (e.g. `0.95` or `0.99`) from Prometheus histogram buckets.
+    pub fn estimate_route_quantile(
+        &self,
+        route: &str,
+        method: &str,
+        status: &str,
+        quantile: f64,
+    ) -> Option<f64> {
+        let families = self.registry.gather();
+        let family = families
+            .iter()
+            .find(|f| f.name() == "http_request_duration_seconds")?;
+        let metric = family.get_metric().iter().find(|m| {
+            let labels = m.get_label();
+            labels.iter().any(|l| l.name() == "route" && l.value() == route)
+                && labels.iter().any(|l| l.name() == "method" && l.value() == method)
+                && labels.iter().any(|l| l.name() == "status" && l.value() == status)
+        })?;
+        let hist = metric.get_histogram();
+        let total = hist.get_sample_count() as f64;
+        if total <= 0.0 {
+            return None;
+        }
+        let target = total * quantile.clamp(0.0, 1.0);
+        let mut prev_bound = 0.0;
+        let mut prev_count = 0.0;
+        for bucket in hist.get_bucket() {
+            let bound = bucket.upper_bound();
+            let count = bucket.cumulative_count() as f64;
+            if count >= target {
+                if !bound.is_finite() {
+                    return Some(prev_bound);
+                }
+                let bucket_count = (count - prev_count).max(1.0);
+                let fraction = ((target - prev_count) / bucket_count).clamp(0.0, 1.0);
+                return Some(prev_bound + fraction * (bound - prev_bound));
+            }
+            if bound.is_finite() {
+                prev_bound = bound;
+            }
+            prev_count = count;
+        }
+        Some(prev_bound)
     }
 
     /// Render the registry as Prometheus text exposition format.
@@ -218,5 +288,34 @@ mod tests {
         assert!(rendered.contains(
             r#"http_requests_total{method="GET",route="/api/v1/contracts/:id",status="200"} 100"#
         ));
+    }
+
+    #[test]
+    fn test_p95_and_p99_latency_histograms() {
+        let metrics = HttpMetrics::new();
+        for _ in 0..95 {
+            metrics.observe("/api/v1/health", "GET", 200, Duration::from_millis(20));
+        }
+        for _ in 0..4 {
+            metrics.observe("/api/v1/health", "GET", 200, Duration::from_millis(200));
+        }
+        metrics.observe("/api/v1/health", "GET", 200, Duration::from_millis(900));
+
+        let p95 = metrics
+            .estimate_route_quantile("/api/v1/health", "GET", "200", 0.95)
+            .expect("p95 should exist");
+        let p99 = metrics
+            .estimate_route_quantile("/api/v1/health", "GET", "200", 0.99)
+            .expect("p99 should exist");
+
+        assert!(p95 <= 0.05, "expected p95 <= 50ms, got {p95}");
+        assert!(p99 >= 0.10, "expected p99 >= 100ms, got {p99}");
+        assert!(p99 >= p95);
+
+        let rendered = metrics.render().unwrap();
+        assert!(rendered.contains("http_request_duration_seconds_bucket"));
+        assert!(rendered.contains("http_request_duration_quantile_seconds"));
+        assert!(rendered.contains(r#"quantile="0.95""#));
+        assert!(rendered.contains(r#"quantile="0.99""#));
     }
 }

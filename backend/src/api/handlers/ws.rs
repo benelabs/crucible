@@ -21,8 +21,10 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, Mutex};
 use tokio::time::interval;
 use tracing::{debug, info, warn};
 
@@ -133,9 +135,56 @@ impl WsState {
     }
 }
 
+/// Envelope assigning a strictly monotonic sequence number to broadcast messages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SequencedMessage<T> {
+    pub seq: u64,
+    pub payload: T,
+}
+
+/// Ordered broadcast channel that serializes sequence-number assignment and
+/// channel dispatch so concurrent publishers never deliver messages out of order.
+pub struct OrderedBroadcaster<T: Clone> {
+    inner: Mutex<OrderedBroadcasterInner<T>>,
+    sender: broadcast::Sender<SequencedMessage<T>>,
+}
+
+struct OrderedBroadcasterInner<T> {
+    next_seq: u64,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T: Clone> OrderedBroadcaster<T> {
+    pub fn new(capacity: usize) -> Self {
+        let (sender, _) = broadcast::channel(capacity);
+        Self {
+            inner: Mutex::new(OrderedBroadcasterInner {
+                next_seq: 1,
+                _marker: std::marker::PhantomData,
+            }),
+            sender,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SequencedMessage<T>> {
+        self.sender.subscribe()
+    }
+
+    /// Assigns the next sequence number and dispatches `payload` atomically.
+    pub async fn publish(&self, payload: T) -> u64 {
+        let mut guard = self.inner.lock().await;
+        let seq = guard.next_seq;
+        guard.next_seq += 1;
+        let _ = self.sender.send(SequencedMessage { seq, payload });
+        seq
+    }
+}
+
 /// The payload pushed to each connected client.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DashboardUpdate {
+    #[serde(default)]
+    pub seq: u64,
     pub r#type: String,
     pub metrics: SystemMetrics,
     pub active_errors: usize,
@@ -247,6 +296,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<WsState>) {
     ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut last_pong_received = Instant::now();
+    let seq_counter = AtomicU64::new(1);
 
     loop {
         tokio::select! {
@@ -255,6 +305,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<WsState>) {
                 let active_errors = state.error_manager.get_active_tasks().await.len();
 
                 let update = DashboardUpdate {
+                    seq: seq_counter.fetch_add(1, Ordering::Relaxed),
                     r#type: "dashboard_update".to_string(),
                     metrics,
                     active_errors,
@@ -391,6 +442,7 @@ mod tests {
     fn test_dashboard_update_serialization() {
         let metrics = SystemMetrics::default();
         let update = DashboardUpdate {
+            seq: 1,
             r#type: "dashboard_update".to_string(),
             metrics,
             active_errors: 2,
@@ -399,6 +451,7 @@ mod tests {
         let json = serde_json::to_string(&update).unwrap();
         assert!(json.contains("dashboard_update"));
         assert!(json.contains("active_errors"));
+        assert!(json.contains("\"seq\":1"));
     }
 
     #[test]
@@ -528,5 +581,32 @@ mod tests {
 
         let recent_pong = Instant::now();
         assert!(recent_pong.elapsed() <= Duration::from_secs(PONG_TIMEOUT_SECS));
+    }
+
+    #[tokio::test]
+    async fn test_ordered_broadcaster_preserves_monotonic_order_under_concurrency() {
+        let broadcaster = Arc::new(OrderedBroadcaster::new(64));
+        let mut rx = broadcaster.subscribe();
+
+        let mut handles = Vec::new();
+        for i in 0..32u64 {
+            let b = broadcaster.clone();
+            handles.push(tokio::spawn(async move {
+                b.publish(format!("msg-{i}")).await;
+            }));
+        }
+
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        let mut received_seqs = Vec::with_capacity(32);
+        for _ in 0..32 {
+            let msg = rx.recv().await.unwrap();
+            received_seqs.push(msg.seq);
+        }
+
+        let expected: Vec<u64> = (1..=32).collect();
+        assert_eq!(received_seqs, expected);
     }
 }

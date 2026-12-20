@@ -263,53 +263,6 @@ impl BuildDedupService {
         Self { db, redis, config }
     }
 
-    /// Creates the persistence table required by this service.
-    ///
-    /// This mirrors `backend/migrations/20260528010000_build_request_dedup.sql`
-    /// for isolated integration tests. Production deployments should apply the
-    /// migration through the normal SQLx migration path.
-    pub async fn ensure_schema(pool: &PgPool) -> Result<(), DedupError> {
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS build_request_dedup (
-                request_id UUID PRIMARY KEY,
-                fingerprint TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                request_payload JSONB NOT NULL,
-                response_payload JSONB,
-                duplicate_count BIGINT NOT NULL DEFAULT 0,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                expires_at TIMESTAMPTZ NOT NULL,
-                CONSTRAINT build_request_dedup_status_check
-                    CHECK (status IN ('accepted', 'completed', 'failed'))
-            )
-            "#,
-        )
-        .execute(pool)
-        .await?;
-
-        sqlx::query(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_build_request_dedup_expires_at
-                ON build_request_dedup (expires_at)
-            "#,
-        )
-        .execute(pool)
-        .await?;
-
-        sqlx::query(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_build_request_dedup_status
-                ON build_request_dedup (status)
-            "#,
-        )
-        .execute(pool)
-        .await?;
-
-        Ok(())
-    }
-
     /// Computes the stable request fingerprint.
     pub fn fingerprint(request: &BuildRequest) -> Result<String, DedupError> {
         request.validate()?;
@@ -875,8 +828,6 @@ mod tests {
             .connect(&database_url)
             .await
             .unwrap();
-        BuildDedupService::ensure_schema(&db).await.unwrap();
-
         let redis = redis::Client::open(redis_url).unwrap();
         let config = DedupConfig {
             namespace: format!("{}:test:{}", DEFAULT_NAMESPACE, Uuid::new_v4()),
@@ -907,8 +858,6 @@ mod tests {
             .connect(&database_url)
             .await
             .unwrap();
-        BuildDedupService::ensure_schema(&db).await.unwrap();
-
         let redis = redis::Client::open(redis_url).unwrap();
         let config = DedupConfig {
             namespace: format!("{}:test:{}", DEFAULT_NAMESPACE, Uuid::new_v4()),

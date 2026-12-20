@@ -1,0 +1,5 @@
+error: expected `contract = Type` in `#[contract_client(...)]`
+ --> tests/ui/fail-derive-fixture-client-malformed.rs:7:44
+  |
+7 |     #[contract_client(contract = Contract, unexpected)]
+  |                                            ^^^^^^^^^^

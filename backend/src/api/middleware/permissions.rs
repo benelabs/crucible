@@ -629,56 +629,6 @@ pub async fn require_role(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::PgPool;
-
-    #[allow(dead_code)]
-    async fn setup_test_db() -> PgPool {
-        let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
-
-        // Create test schema
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS users (
-                id SERIAL PRIMARY KEY,
-                address TEXT UNIQUE NOT NULL,
-                role user_role NOT NULL DEFAULT 'guest',
-                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .ok();
-
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS permissions (
-                id SERIAL PRIMARY KEY,
-                resource TEXT NOT NULL,
-                action TEXT NOT NULL,
-                UNIQUE(resource, action)
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .ok();
-
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS user_permissions (
-                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
-                permission_id INTEGER REFERENCES permissions(id) ON DELETE CASCADE,
-                PRIMARY KEY (user_id, permission_id)
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .ok();
-
-        pool
-    }
 
     #[tokio::test]
     async fn test_permission_new() {

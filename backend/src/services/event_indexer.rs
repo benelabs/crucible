@@ -238,12 +238,12 @@ impl EventIndexer {
             .await?;
         let purged_events_count = purge_result.rows_affected();
 
-        let _ = sqlx::query("DELETE FROM indexed_ledger_headers WHERE sequence > $1")
+        sqlx::query("DELETE FROM indexed_ledger_headers WHERE sequence > $1")
             .bind(common_ancestor)
             .execute(&mut *tx)
-            .await;
+            .await?;
 
-        let _ = sqlx::query(
+        sqlx::query(
             r#"
             INSERT INTO indexed_ledger_headers (sequence, block_hash, parent_hash, created_at)
             VALUES ($1, $2, $3, NOW())
@@ -257,7 +257,7 @@ impl EventIndexer {
         .bind(&new_ledger.block_hash)
         .bind(&new_ledger.parent_hash)
         .execute(&mut *tx)
-        .await;
+        .await?;
 
         tx.commit().await?;
 
@@ -290,10 +290,10 @@ impl EventIndexer {
             .await?;
         let deleted = result.rows_affected();
 
-        let _ = sqlx::query("DELETE FROM indexed_ledger_headers WHERE sequence > $1")
+        sqlx::query("DELETE FROM indexed_ledger_headers WHERE sequence > $1")
             .bind(common_ancestor_sequence)
             .execute(&mut *tx)
-            .await;
+            .await?;
 
         tx.commit().await?;
 
@@ -318,8 +318,7 @@ impl EventIndexer {
             sqlx::query_as("SELECT sequence FROM indexed_ledger_headers WHERE block_hash = $1")
                 .bind(&new_ledger.parent_hash)
                 .fetch_optional(&self.db)
-                .await
-                .unwrap_or(None);
+                .await?;
 
         if let Some((seq,)) = parent_match {
             return Ok(seq);
@@ -334,8 +333,7 @@ impl EventIndexer {
                 .bind(candidate.sequence)
                 .bind(&candidate.block_hash)
                 .fetch_optional(&self.db)
-                .await
-                .unwrap_or(None);
+                .await?;
 
                 if let Some((seq,)) = match_exists {
                     return Ok(seq);
@@ -353,15 +351,9 @@ impl EventIndexer {
             "SELECT sequence, block_hash, parent_hash FROM indexed_ledger_headers ORDER BY sequence DESC LIMIT 1",
         )
         .fetch_optional(&self.db)
-        .await;
+        .await?;
 
-        match row {
-            Ok(header) => Ok(header),
-            Err(_) => {
-                let _ = self.ensure_header_table().await;
-                Ok(None)
-            }
-        }
+        Ok(row)
     }
 
     /// Records or updates a ledger header.
@@ -369,7 +361,6 @@ impl EventIndexer {
         &self,
         header: &LedgerBlockHeader,
     ) -> Result<(), sqlx::Error> {
-        let _ = self.ensure_header_table().await;
         sqlx::query(
             r#"
             INSERT INTO indexed_ledger_headers (sequence, block_hash, parent_hash, created_at)
@@ -385,25 +376,6 @@ impl EventIndexer {
         .bind(&header.parent_hash)
         .execute(&self.db)
         .await?;
-        Ok(())
-    }
-
-    /// Ensure the ledger headers table exists.
-    async fn ensure_header_table(&self) -> Result<(), sqlx::Error> {
-        let _ = sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS indexed_ledger_headers (
-                sequence BIGINT PRIMARY KEY,
-                block_hash TEXT NOT NULL,
-                parent_hash TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-            CREATE INDEX IF NOT EXISTS idx_indexed_ledger_headers_hash
-                ON indexed_ledger_headers (block_hash);
-            "#,
-        )
-        .execute(&self.db)
-        .await;
         Ok(())
     }
 }

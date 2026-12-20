@@ -21,7 +21,6 @@ use chrono::Utc;
 use sqlx::PgPool;
 use thiserror::Error;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -54,9 +53,8 @@ pub enum SeedError {
 /// A minimal user record used for seeding.
 #[derive(Debug, Clone)]
 pub struct SeedUser {
-    pub id: Uuid,
-    pub username: String,
-    pub email: String,
+    pub address: String,
+    pub role: &'static str,
 }
 
 /// A minimal feature-flag record used for seeding.
@@ -70,14 +68,12 @@ pub struct SeedFlag {
 fn default_users() -> Vec<SeedUser> {
     vec![
         SeedUser {
-            id: Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap(),
-            username: "admin".to_string(),
-            email: "admin@example.com".to_string(),
+            address: "seed-admin".to_string(),
+            role: "admin",
         },
         SeedUser {
-            id: Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap(),
-            username: "dev".to_string(),
-            email: "dev@example.com".to_string(),
+            address: "seed-dev".to_string(),
+            role: "developer",
         },
     ]
 }
@@ -101,49 +97,33 @@ fn default_flags() -> Vec<SeedFlag> {
 // Individual seed steps
 // ---------------------------------------------------------------------------
 
-/// Ensure the `users` table exists and insert seed users (on-conflict do nothing).
+/// Insert development users into the migrated `users` table.
 ///
 /// # Errors
 /// Returns [`SeedError::Database`] if the query fails.
 pub async fn seed_users(pool: &PgPool) -> Result<usize, SeedError> {
-    // Create table if it doesn't exist (dev convenience – migrations own this in prod).
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS users (
-            id          UUID PRIMARY KEY,
-            username    TEXT NOT NULL UNIQUE,
-            email       TEXT NOT NULL UNIQUE,
-            created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(pool)
-    .await?;
-
     let users = default_users();
     let mut inserted = 0usize;
 
     for user in &users {
         let rows = sqlx::query(
             r#"
-            INSERT INTO users (id, username, email, created_at)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT DO NOTHING
+            INSERT INTO users (address, role)
+            VALUES ($1, $2::user_role)
+            ON CONFLICT (address) DO NOTHING
             "#,
         )
-        .bind(user.id)
-        .bind(&user.username)
-        .bind(&user.email)
-        .bind(Utc::now())
+        .bind(&user.address)
+        .bind(user.role)
         .execute(pool)
         .await?
         .rows_affected();
 
         if rows > 0 {
             inserted += 1;
-            info!(username = %user.username, "Seeded user");
+            info!(address = %user.address, role = user.role, "Seeded user");
         } else {
-            warn!(username = %user.username, "User already exists – skipping");
+            warn!(address = %user.address, "User already exists – skipping");
         }
     }
 
@@ -151,24 +131,11 @@ pub async fn seed_users(pool: &PgPool) -> Result<usize, SeedError> {
     Ok(inserted)
 }
 
-/// Ensure the `feature_flags` table exists and insert seed flags (on-conflict do nothing).
+/// Insert development feature flags into the migrated table.
 ///
 /// # Errors
 /// Returns [`SeedError::Database`] if the query fails.
 pub async fn seed_feature_flags(pool: &PgPool) -> Result<usize, SeedError> {
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS feature_flags (
-            key         TEXT PRIMARY KEY,
-            enabled     BOOLEAN NOT NULL DEFAULT FALSE,
-            description TEXT NOT NULL DEFAULT '',
-            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(pool)
-    .await?;
-
     let flags = default_flags();
     let mut inserted = 0usize;
 
@@ -255,8 +222,11 @@ mod tests {
         let users = default_users();
         assert!(!users.is_empty());
         for u in &users {
-            assert!(!u.username.is_empty());
-            assert!(u.email.contains('@'));
+            assert!(!u.address.is_empty());
+            assert!(matches!(
+                u.role,
+                "admin" | "developer" | "auditor" | "viewer" | "user" | "guest"
+            ));
         }
     }
 
@@ -282,20 +252,21 @@ mod tests {
     }
 
     #[test]
-    fn test_default_user_ids_are_deterministic() {
+    fn test_default_user_addresses_are_deterministic() {
         let a = default_users();
         let b = default_users();
         for (u1, u2) in a.iter().zip(b.iter()) {
-            assert_eq!(u1.id, u2.id);
+            assert_eq!(u1.address, u2.address);
         }
     }
 
     #[test]
-    fn test_no_duplicate_user_ids() {
+    fn test_no_duplicate_user_addresses() {
         let users = default_users();
-        let mut ids: Vec<Uuid> = users.iter().map(|u| u.id).collect();
-        ids.dedup();
-        assert_eq!(ids.len(), users.len());
+        let mut addresses: Vec<&str> = users.iter().map(|u| u.address.as_str()).collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        assert_eq!(addresses.len(), users.len());
     }
 
     #[test]

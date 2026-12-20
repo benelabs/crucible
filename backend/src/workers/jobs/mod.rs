@@ -94,7 +94,7 @@ impl JobHandler for AnalyticsRollupJob {
     }
 }
 
-/// A scheduled job that executes automated partitioning and TTL retention pruning for contract call logs (#1217).
+/// A scheduled job that prunes expired contract call logs.
 pub struct ContractCallLogsRetentionJob {
     pub policy: crate::services::contract_call_logger::LogRetentionPolicy,
 }
@@ -111,7 +111,7 @@ impl Default for ContractCallLogsRetentionJob {
 impl JobHandler for ContractCallLogsRetentionJob {
     #[instrument(skip_all, fields(job_name = ctx.job_name))]
     async fn run(&self, ctx: JobContext) -> Result<(), JobError> {
-        info!("Running contract call logs retention and partitioning job");
+        info!("Running contract call logs retention job");
         let logger = crate::services::contract_call_logger::ContractCallLogger::new(ctx.pool);
         let report = logger
             .run_retention_maintenance(&self.policy)
@@ -119,8 +119,6 @@ impl JobHandler for ContractCallLogsRetentionJob {
             .map_err(|e| JobError::HandlerPanic(e.to_string()))?;
         info!(
             purged_records = report.purged_records_count,
-            created_partitions = ?report.created_partitions,
-            dropped_partitions = ?report.dropped_partitions,
             "Contract call logs retention maintenance completed successfully"
         );
         Ok(())
@@ -224,8 +222,7 @@ impl JobHandler for StaleSessionCleanupJob {
 
         info!(
             db_rows_deleted,
-            redis_keys_deleted,
-            "Stale session cleanup completed"
+            redis_keys_deleted, "Stale session cleanup completed"
         );
         Ok(())
     }

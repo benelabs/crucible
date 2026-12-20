@@ -6,10 +6,13 @@
 )]
 
 use std::net::SocketAddr;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use apalis::prelude::*;
 use apalis_redis::RedisStorage;
+use futures_util::FutureExt;
 use utoipa::OpenApi;
 
 use backend::{
@@ -30,7 +33,7 @@ use backend::{
     },
 };
 use redis::Client as RedisClient;
-use tokio::signal;
+use tokio::{signal, sync::oneshot};
 
 use tracing::info_span;
 
@@ -104,10 +107,44 @@ async fn main() -> Result<(), anyhow::Error> {
     let contract_benchmark_service = Arc::new(ContractBenchmarkService::with_db(db_pool.clone()));
     let config_manager = Arc::new(ConfigManager::new(config.clone()));
 
-    let shutdown_coordinator = Arc::new(backend::workers::ShutdownCoordinator::new());
+    let shutdown_coordinator = backend::workers::ShutdownCoordinator::new();
 
-    let collector_handle = tokio::spawn(MetricsExporter::run_collector(metrics_exporter.clone()));
-    let aggregator_handle = tokio::spawn(LogAggregator::run_worker(log_receiver));
+    let collector_handle = backend::workers::spawn_supervised(
+        "metrics-collector",
+        shutdown_coordinator.subscribe(),
+        {
+            let metrics_exporter = metrics_exporter.clone();
+            move || {
+                let metrics_exporter = metrics_exporter.clone();
+                async move {
+                    MetricsExporter::run_collector(metrics_exporter).await;
+                    Ok::<(), std::convert::Infallible>(())
+                }
+            }
+        },
+    );
+    let (aggregator_failure_tx, aggregator_failure_rx) = oneshot::channel();
+    let aggregator_shutdown = shutdown_coordinator.subscribe();
+    let aggregator_handle = tokio::spawn(async move {
+        let result = AssertUnwindSafe(LogAggregator::run_worker_with_shutdown(
+            log_receiver,
+            aggregator_shutdown.clone(),
+        ))
+        .catch_unwind()
+        .await;
+
+        match result {
+            Ok(()) if *aggregator_shutdown.borrow() => {}
+            Ok(()) => {
+                tracing::error!("Log aggregator exited before shutdown");
+                let _ = aggregator_failure_tx.send("log-aggregator");
+            }
+            Err(_) => {
+                tracing::error!("Log aggregator panicked");
+                let _ = aggregator_failure_tx.send("log-aggregator");
+            }
+        }
+    });
     shutdown_coordinator.register(collector_handle).await;
     shutdown_coordinator.register(aggregator_handle).await;
 
@@ -124,13 +161,17 @@ async fn main() -> Result<(), anyhow::Error> {
         RedisStorage::new_with_config(conn, storage_config);
     tracing::info!("Redis connection established");
 
-    let worker = WorkerBuilder::new("monitor-worker")
-        .backend(storage)
-        .build_fn(monitor_transaction);
-
-    let worker_handle = tokio::spawn(async move {
-        let _ = worker.run().await;
-    });
+    let worker_storage = storage.clone();
+    let worker_handle = backend::workers::spawn_supervised(
+        "monitor-worker",
+        shutdown_coordinator.subscribe(),
+        move || {
+            let worker = WorkerBuilder::new("monitor-worker")
+                .backend(worker_storage.clone())
+                .build_fn(monitor_transaction);
+            async move { worker.run().await.map(|_| ()) }
+        },
+    );
     shutdown_coordinator.register(worker_handle).await;
 
     let health_cache = backend::db::redis::connect_with_retry(&redis_client, &config.redis).await?;
@@ -154,7 +195,8 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let states = build_application_states(db_pool.clone(), redis_client.clone(), &shared_services);
 
-    let drain_tracker = Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
+    let drain_tracker =
+        Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
 
     let app = build_router(
         states,
@@ -180,10 +222,24 @@ async fn main() -> Result<(), anyhow::Error> {
             .unwrap_or(config.server.worker_grace_period_secs.max(1)),
     );
     let drain_tracker_for_signal = drain_tracker.clone();
+    let fatal_background_exit = Arc::new(AtomicBool::new(false));
+    let fatal_background_exit_for_shutdown = fatal_background_exit.clone();
 
     let res = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            shutdown_signal().await;
+            tokio::select! {
+                biased;
+                failure = aggregator_failure_rx => {
+                    if let Ok(task) = failure {
+                        tracing::error!(
+                            task,
+                            "Unrecoverable background task exit; stopping the HTTP server"
+                        );
+                        fatal_background_exit_for_shutdown.store(true, Ordering::SeqCst);
+                    }
+                }
+                _ = shutdown_signal() => {}
+            }
             match drain_tracker_for_signal
                 .begin_shutdown_and_drain(drain_timeout)
                 .await
@@ -215,6 +271,9 @@ async fn main() -> Result<(), anyhow::Error> {
     tracing::info!("Closing database connection pool");
     db_pool.close().await;
 
+    if fatal_background_exit.load(Ordering::SeqCst) {
+        anyhow::bail!("Unrecoverable background task exit");
+    }
     res?;
     Ok(())
 }

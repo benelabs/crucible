@@ -89,7 +89,7 @@ describe('App Component', () => {
 
   it('handles compile success', async () => {
     (global.fetch as any).mockResolvedValueOnce({
-      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
     });
 
     render(<App />);
@@ -114,13 +114,13 @@ describe('App Component', () => {
     fireEvent.click(compileBtn);
     
     await waitFor(() => {
-      expect(screen.getByText('Connection error: Network error')).toBeInTheDocument();
+      expect(screen.getByText('Could not reach the service: Network error')).toBeInTheDocument();
     });
   });
 
   it('handles analysis success', async () => {
     (global.fetch as any).mockResolvedValueOnce({
-      json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
     });
 
     render(<App />);
@@ -159,7 +159,7 @@ describe('App Component', () => {
 
   it('triggers compile via the Cmd/Ctrl+Enter shortcut', async () => {
     (global.fetch as any).mockResolvedValueOnce({
-      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
     });
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));

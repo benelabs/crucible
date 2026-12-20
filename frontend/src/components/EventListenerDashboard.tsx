@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -12,9 +12,22 @@ import {
   ShieldAlert,
   Unplug,
 } from 'lucide-react';
-import { formatEventTime, type ContractEvent, type EventSeverity } from './eventFeed';
+import {
+  EVENT_CONTRACT_IDS,
+  EVENT_TOPIC_LABELS,
+  MAX_BUFFER_OPTIONS,
+  formatEventTime,
+  type ContractEvent,
+  type EventSeverity,
+  type EventStream,
+} from './eventFeed';
 import { useEventFeed } from './useEventFeed';
 import './EventListenerDashboard.css';
+
+export type EventListenerDashboardProps = {
+  /** Event source. Defaults to the built-in simulated stream. */
+  stream?: EventStream;
+};
 
 const severityOptions: Array<'all' | EventSeverity> = [
   'all',
@@ -32,9 +45,12 @@ const severityLabels: Record<'all' | EventSeverity, string> = {
   critical: 'Critical',
 };
 
-export const EventListenerDashboard: React.FC = () => {
+export const EventListenerDashboard: React.FC<EventListenerDashboardProps> = ({ stream }) => {
   const {
     visibleEvents,
+    dropped,
+    maxBuffer,
+    setMaxBuffer,
     filter,
     setFilter,
     status,
@@ -42,8 +58,9 @@ export const EventListenerDashboard: React.FC = () => {
     pause,
     resume,
     disconnect,
-  } = useEventFeed();
+  } = useEventFeed({ stream });
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const selectEvent = useCallback((eventId: string) => setSelectedEventId(eventId), []);
 
   const selectedEvent = useMemo(() => {
     return (
@@ -106,6 +123,53 @@ export const EventListenerDashboard: React.FC = () => {
           ))}
         </div>
 
+        <label className="event-filter-select">
+          <span>Contract</span>
+          <select
+            value={filter.contractId ?? 'all'}
+            onChange={(event) => setFilter({ ...filter, contractId: event.target.value })}
+            data-testid="contract-filter"
+          >
+            <option value="all">All contracts</option>
+            {EVENT_CONTRACT_IDS.map((contractId) => (
+              <option key={contractId} value={contractId}>
+                {shortenContractId(contractId)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="event-filter-select">
+          <span>Topic</span>
+          <select
+            value={filter.topicLabel ?? 'all'}
+            onChange={(event) => setFilter({ ...filter, topicLabel: event.target.value })}
+            data-testid="topic-filter"
+          >
+            <option value="all">All topics</option>
+            {EVENT_TOPIC_LABELS.map((topicLabel) => (
+              <option key={topicLabel} value={topicLabel}>
+                {topicLabel}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="event-filter-select">
+          <span>Buffer</span>
+          <select
+            value={maxBuffer}
+            onChange={(event) => setMaxBuffer(Number(event.target.value))}
+            data-testid="buffer-limit"
+          >
+            {MAX_BUFFER_OPTIONS.map((limit) => (
+              <option key={limit} value={limit}>
+                {limit} events
+              </option>
+            ))}
+          </select>
+        </label>
+
         <div className="listener-actions">
           {status === 'connected' ? (
             <button type="button" onClick={pause} data-testid="pause-feed" title="Pause live feed">
@@ -132,13 +196,19 @@ export const EventListenerDashboard: React.FC = () => {
             <span>{visibleEvents.length} visible</span>
           </div>
 
+          {dropped > 0 && (
+            <p className="event-feed__dropped" role="status" data-testid="events-dropped">
+              {dropped.toLocaleString()} events dropped (buffer limit {maxBuffer})
+            </p>
+          )}
+
           <div className="event-feed__list">
             {visibleEvents.map((event) => (
               <EventRow
                 key={event.id}
                 event={event}
                 active={selectedEvent?.id === event.id}
-                onSelect={() => setSelectedEventId(event.id)}
+                onSelect={selectEvent}
               />
             ))}
 
@@ -176,30 +246,32 @@ const MetricTile: React.FC<MetricTileProps> = ({ icon, label, value }) => (
 type EventRowProps = {
   event: ContractEvent;
   active: boolean;
-  onSelect: () => void;
+  onSelect: (eventId: string) => void;
 };
 
-const EventRow: React.FC<EventRowProps> = ({ event, active, onSelect }) => (
-  <button
-    type="button"
-    className={`event-row ${active ? 'event-row--active' : ''}`}
-    onClick={onSelect}
-    data-testid={`event-row-${event.id}`}
-  >
-    <span className={`severity-dot severity-dot--${event.severity}`} aria-label={event.severity} />
-    <span className="event-row__main">
-      <span className="event-row__title">
-        {event.displayName}
-        <small>{event.topicLabel}</small>
+const EventRow = React.memo<EventRowProps>(function EventRow({ event, active, onSelect }) {
+  return (
+    <button
+      type="button"
+      className={`event-row ${active ? 'event-row--active' : ''}`}
+      onClick={() => onSelect(event.id)}
+      data-testid={`event-row-${event.id}`}
+    >
+      <span className={`severity-dot severity-dot--${event.severity}`} aria-label={event.severity} />
+      <span className="event-row__main">
+        <span className="event-row__title">
+          {event.displayName}
+          <small>{event.topicLabel}</small>
+        </span>
+        <span className="event-row__meta">
+          {shortenEventId(event.id)} / {shortenContractId(event.contractId)} / ledger{' '}
+          {event.ledger.toLocaleString()}
+        </span>
       </span>
-      <span className="event-row__meta">
-        {shortenEventId(event.id)} / {shortenContractId(event.contractId)} / ledger{' '}
-        {event.ledger.toLocaleString()}
-      </span>
-    </span>
-    <span className="event-row__time">{formatEventTime(event.ledgerClosedAt)}</span>
-  </button>
-);
+      <span className="event-row__time">{formatEventTime(event.ledgerClosedAt)}</span>
+    </button>
+  );
+});
 
 type EventDetailsProps = {
   event: ContractEvent | null;

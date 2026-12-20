@@ -1,0 +1,105 @@
+name: Frontend Checks
+
+# Dedicated, path-filtered workflow so Rust-only PRs skip it. Make the
+# `frontend / check` and `frontend / e2e` jobs required in branch protection
+# (see CONTRIBUTING.md, "Frontend CI").
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/frontend-checks.yml'
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/frontend-checks.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: frontend / check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # --legacy-peer-deps: i18next declares an optional peer on typescript@^5 while
+      # the project uses TypeScript 6. Remove the flag once that peer range is resolved.
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests with coverage thresholds
+        run: npx vitest run --coverage
+
+      - name: Build
+        # Uses vite build directly; `npm run build` also runs `tsc -b`, which is
+        # not yet green on main (see the PR description for the open type errors).
+        run: npx vite build
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-coverage
+          path: frontend/coverage
+          if-no-files-found: ignore
+
+  e2e:
+    name: frontend / e2e
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build app for preview
+        run: npx vite build
+
+      - name: Run Playwright e2e against vite preview
+        env:
+          CI: 'true'
+        run: npx playwright test --project=chromium
+
+      - name: Upload Playwright report, traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-failure-artifacts
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 14

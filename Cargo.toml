@@ -9,6 +9,7 @@ members = [
     "contracts/governance",
     "contracts/insurance",
     "crucible-macros",
+    "crucible-arithmetic",
     "examples/counter",
     "examples/token",
     "examples/vesting",

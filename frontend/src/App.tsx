@@ -15,6 +15,8 @@ import { TransactionTimeTravelDebugger } from './components/TransactionTimeTrave
 import { ContractDocumentationViewer } from './components/ContractDocumentationViewer';
 import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { ThemeToggle } from './components/ThemeToggle';
+import { DeploymentStatusWidget, type DeploymentStatus } from './components/DeploymentStatusWidget';
+import { AsyncStatus } from './components/AsyncStatus';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
@@ -40,6 +42,7 @@ function App() {
   const [compileCode, setCompileCode] = useState(`// Paste Soroban smart contract source here\nuse soroban_sdk::{contract, contractimpl, Env};\n\n#[contract]\npub struct IncrementContract;\n\n#[contractimpl]\nimpl IncrementContract {\n    pub fn increment(env: Env) -> u32 {\n        let mut count: u32 = env.storage().instance().get(&"count").unwrap_or(0);\n        count += 1;\n        env.storage().instance().set(&"count", &count);\n        count\n    }\n}`);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<any>(null);
+  const deploymentStatus: DeploymentStatus = compiling ? 'loading' : compileResult?.status === 'success' ? 'success' : compileResult?.status === 'failed' ? 'failure' : 'idle';
 
   // Dependency analyzer state
   const [cargoToml, setCargoToml] = useState(`[package]\nname = "my-soroban-contract"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsoroban-sdk = "25.0.0"\nserde = { version = "1.0", features = ["derive"] }\nvulnerable-crate = "0.4.2" # triggers security warning`);
@@ -297,9 +300,11 @@ function App() {
                   {compiling ? <RefreshCw size={15} className="spin" /> : <Terminal size={15} />}
                   {compiling ? 'Compiling contract...' : 'Compile Source'}
                 </button>
+                <AsyncStatus loading={compiling} label="Compiling contract…" />
               </div>
 
               <div className="terminal-side glass-panel" data-testid="compiler-result">
+                <DeploymentStatusWidget status={deploymentStatus} message={compileResult?.logs} />
                 <h3>Build Output Logs</h3>
                 {compileResult ? (
                   <div className="build-output-wrapper">
@@ -364,6 +369,7 @@ function App() {
                   {analyzing ? <RefreshCw size={15} className="spin" /> : <ShieldAlert size={15} />}
                   {analyzing ? 'Analyzing package manifest...' : 'Audit Manifest'}
                 </button>
+                <AsyncStatus loading={analyzing} label="Analyzing manifest…" />
               </div>
 
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">

@@ -1175,6 +1175,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crucible-arithmetic"
+version = "1.44.0"
+
+[[package]]
 name = "crucible-example-amm-pool"
 version = "1.37.4"
 dependencies = [

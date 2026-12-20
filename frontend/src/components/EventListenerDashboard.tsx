@@ -15,6 +15,7 @@ import {
 import { formatEventTime, type ContractEvent, type EventSeverity } from './eventFeed';
 import { useEventFeed } from './useEventFeed';
 import './EventListenerDashboard.css';
+import { downloadCsv, toCsv } from '../utils/csvExport';
 
 const severityOptions: Array<'all' | EventSeverity> = [
   'all',
@@ -107,6 +108,12 @@ export const EventListenerDashboard: React.FC = () => {
         </div>
 
         <div className="listener-actions">
+          <button type="button" onClick={() => downloadCsv('crucible-events.csv', toCsv(visibleEvents.map((event) => ({
+            id: event.id, ledger: event.ledger, timestamp: event.ledgerClosedAt, contractId: event.contractId,
+            type: event.type, severity: event.severity, txHash: event.txHash,
+          })), ['id', 'ledger', 'timestamp', 'contractId', 'type', 'severity', 'txHash']))} data-testid="export-dashboard-csv">
+            Export CSV
+          </button>
           {status === 'connected' ? (
             <button type="button" onClick={pause} data-testid="pause-feed" title="Pause live feed">
               <CirclePause size={17} />

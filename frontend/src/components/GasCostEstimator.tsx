@@ -2,8 +2,9 @@ import React, { useState, useMemo } from 'react';
 import { 
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart 
 } from 'recharts';
-import { Zap, Activity, Cpu, Shield, ArrowRight } from 'lucide-react';
+import { Zap, Activity, Cpu, Shield, ArrowRight, Download } from 'lucide-react';
 import './GasCostEstimator.css';
+import { downloadCsv, toCsv } from '../utils/csvExport';
 
 // Mock data for the visualization
 const historicalData = [
@@ -47,6 +48,16 @@ export const GasCostEstimator: React.FC = () => {
       projected: d.cost * (complexity * 0.8 + 0.2)
     }));
   }, [complexity]);
+
+  const exportCostReport = () => downloadCsv('crucible-cost-report.csv', toCsv(
+    chartData.map(({ time, cost, projected }) => ({
+      contract: contract.name,
+      time,
+      historicalCost: cost,
+      projectedCost: Math.round(projected),
+    })),
+    ['contract', 'time', 'historicalCost', 'projectedCost'],
+  ));
 
   return (
     <div className="gas-estimator-container">
@@ -131,6 +142,9 @@ export const GasCostEstimator: React.FC = () => {
             <div className="result-header">
               <Cpu className="result-icon" />
               <h3>Estimated Execution Cost</h3>
+              <button type="button" className="action-btn" onClick={exportCostReport} data-testid="export-cost-csv">
+                <Download size={15} /> Export CSV
+              </button>
             </div>
             <div className="result-value" data-testid="estimated-cost">
               {estimatedCost.toLocaleString()} <span className="unit">stroops</span>

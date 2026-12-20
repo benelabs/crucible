@@ -555,3 +555,27 @@
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+
+.async-status,
+.deployment-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: #94a3b8;
+  font-size: 0.82rem;
+}
+
+.deployment-status {
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+}
+
+.deployment-status--success { color: #34d399; border-color: rgba(52, 211, 153, 0.35); }
+.deployment-status--failure,
+.async-status-error { color: #f87171; border-color: rgba(248, 113, 113, 0.35); }
+.deployment-status--loading { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
+.deployment-status small { display: block; margin-top: 2px; color: #94a3b8; }

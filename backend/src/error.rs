@@ -6,22 +6,11 @@
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
-use serde::Serialize;
 use thiserror::Error;
 use tracing::error;
 
-/// Structured error response returned to API clients.
-#[derive(Debug, Serialize)]
-pub struct ErrorResponse {
-    /// Machine-readable error code (e.g., `"database_error"`, `"not_found"`).
-    pub code: String,
-    /// Human-readable error message.
-    pub message: String,
-    /// Timestamp of when the error occurred.
-    pub timestamp: String,
-}
+pub use crate::api::errors::ErrorResponse;
 
 /// Application-level error type that unifies all possible error sources.
 ///
@@ -31,7 +20,7 @@ pub struct ErrorResponse {
 /// # Examples
 ///
 /// ```rust,no_run
-/// use crucible_backend::error::AppError;
+/// use backend::error::AppError;
 ///
 /// async fn handler() -> Result<String, AppError> {
 ///     Err(AppError::NotFound("Contract not found".into()))
@@ -78,6 +67,10 @@ pub enum AppError {
     /// 500 — An internal database error occurred.
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
+
+    /// 500 — An internal database error message occurred.
+    #[error("Database error: {0}")]
+    DatabaseError(String),
 
     /// 500 — A database migration failed.
     #[error("Migration error: {0}")]
@@ -143,19 +136,19 @@ impl From<axum::extract::rejection::JsonRejection> for AppError {
     }
 }
 
+/// Build the 503 body using the shared [`ErrorResponse`] shape.
+fn unavailable_response(retry_after: u64) -> Response {
+    ErrorResponse::new("service_unavailable", "Service temporarily unavailable")
+        .with_details(serde_json::json!({ "retry_after_seconds": retry_after }))
+        .into_response_with(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         match self {
             AppError::ServiceUnavailable { retry_after } => {
                 crate::services::metrics::inc_pool_exhaustion_metric();
-                let mut resp = (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({
-                        "error": "service temporarily unavailable",
-                        "retry_after_seconds": retry_after
-                    })),
-                )
-                    .into_response();
+                let mut resp = unavailable_response(retry_after);
                 resp.headers_mut().insert(
                     axum::http::header::RETRY_AFTER,
                     axum::http::HeaderValue::from(retry_after),
@@ -165,14 +158,7 @@ impl IntoResponse for AppError {
             AppError::Database(sqlx::Error::PoolTimedOut) => {
                 crate::services::metrics::inc_pool_exhaustion_metric();
                 let retry_after = 5;
-                let mut resp = (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({
-                        "error": "service temporarily unavailable",
-                        "retry_after_seconds": retry_after
-                    })),
-                )
-                    .into_response();
+                let mut resp = unavailable_response(retry_after);
                 resp.headers_mut().insert(
                     axum::http::header::RETRY_AFTER,
                     axum::http::HeaderValue::from(retry_after),
@@ -204,6 +190,14 @@ impl IntoResponse for AppError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "database_error",
                     "An internal database error occurred".to_string(),
+                )
+            }
+            AppError::DatabaseError(msg) => {
+                error!("Database error: {msg}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "database_error",
+                    msg.clone(),
                 )
             }
             AppError::Migration(e) => {
@@ -267,7 +261,9 @@ impl IntoResponse for AppError {
                 "service_unavailable",
                 format!("Service temporarily unavailable. Retry after {retry_after} seconds."),
             ),
-            AppError::LengthRequired(msg) => (StatusCode::LENGTH_REQUIRED, "length_required", msg.clone()),
+            AppError::LengthRequired(msg) => {
+                (StatusCode::LENGTH_REQUIRED, "length_required", msg.clone())
+            }
             AppError::Csv(e) => {
                 error!("CSV error: {e:?}");
                 (
@@ -286,15 +282,7 @@ impl IntoResponse for AppError {
             }
         };
 
-        (
-            status,
-            Json(ErrorResponse {
-                code: code.to_string(),
-                message,
-                timestamp: chrono::Utc::now().to_rfc3339(),
-            }),
-        )
-            .into_response()
+        ErrorResponse::new(code, message).into_response_with(status)
     }
 }
 
@@ -329,7 +317,10 @@ mod tests {
     #[test]
     fn test_length_required_error_display() {
         let err = AppError::LengthRequired("Content-Length header required".into());
-        assert_eq!(err.to_string(), "Length required: Content-Length header required");
+        assert_eq!(
+            err.to_string(),
+            "Length required: Content-Length header required"
+        );
     }
 
     #[test]
@@ -338,6 +329,8 @@ mod tests {
             code: "not_found".into(),
             message: "Resource not found".into(),
             timestamp: "2026-07-29T16:00:00Z".into(),
+            details: None,
+            request_id: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert!(json.contains("\"code\":\"not_found\""));
@@ -352,10 +345,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers().get("retry-after").unwrap(), "5");
 
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "service temporarily unavailable");
-        assert_eq!(json["retry_after_seconds"], 5);
+        assert_eq!(json["code"], "service_unavailable");
+        assert_eq!(json["details"]["retry_after_seconds"], 5);
     }
 
     #[tokio::test]
@@ -365,9 +360,11 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers().get("retry-after").unwrap(), "10");
 
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "service temporarily unavailable");
-        assert_eq!(json["retry_after_seconds"], 10);
+        assert_eq!(json["code"], "service_unavailable");
+        assert_eq!(json["details"]["retry_after_seconds"], 10);
     }
 }

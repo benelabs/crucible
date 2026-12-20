@@ -145,7 +145,7 @@ pub fn fixture(args: TokenStream, input: TokenStream) -> TokenStream {
     // A fixture that requires itself is a cycle of length one, which is
     // detectable from this item alone.
     for dependency in &requires {
-        if dependency.is_ident(ident) {
+        if dependency.is_ident(ident) || *ident == normalize_path_name(dependency) {
             return Error::new_spanned(
                 dependency,
                 format!(
@@ -163,7 +163,7 @@ pub fn fixture(args: TokenStream, input: TokenStream) -> TokenStream {
             duplicate,
             format!(
                 "duplicate fixture dependency: `{}` is required more than once",
-                path_name(duplicate)
+                normalize_path_name(duplicate)
             ),
         )
         .to_compile_error()
@@ -213,59 +213,111 @@ fn parse_fixture_args(args: proc_macro2::TokenStream) -> Result<Vec<syn::Path>, 
         return Ok(Vec::new());
     }
 
-    let meta: syn::Meta = syn::parse2(args.clone()).map_err(|_| {
-        Error::new_spanned(
+    let meta: syn::Meta = syn::parse2(args.clone()).map_err(|mut err| {
+        err.combine(Error::new_spanned(
             &args,
             "#[fixture] takes no arguments other than `requires = [..]`",
-        )
+        ));
+        err
     })?;
 
     let syn::Meta::NameValue(name_value) = meta else {
-        return Err(Error::new_spanned(
+        let mut err = Error::new_spanned(
             &args,
             "#[fixture] takes no arguments other than `requires = [..]`",
+        );
+        err.combine(Error::new_spanned(
+            &args,
+            "note: expected syntax is `#[fixture(requires = [FixtureA, FixtureB])]`",
         ));
+        return Err(err);
     };
 
     if !name_value.path.is_ident("requires") {
-        return Err(Error::new_spanned(
+        let mut err = Error::new_spanned(
             &name_value.path,
-            "#[fixture] takes no arguments other than `requires = [..]`",
+            format!(
+                "#[fixture] takes no arguments other than `requires = [..]`, found `{}`",
+                normalize_path_name(&name_value.path)
+            ),
+        );
+        err.combine(Error::new_spanned(
+            &name_value.path,
+            "note: expected syntax is `#[fixture(requires = [..])]`",
         ));
+        return Err(err);
     }
 
     let syn::Expr::Array(array) = &name_value.value else {
-        return Err(Error::new_spanned(
+        let mut err = Error::new_spanned(
             &name_value.value,
             "`requires` expects a list of fixture types, as in `requires = [TokenFixture, OracleFixture]`",
+        );
+        err.combine(Error::new_spanned(
+            &name_value.value,
+            "note: expected an array of fixture type names enclosed in `[...]`",
         ));
+        return Err(err);
     };
 
-    array
-        .elems
-        .iter()
-        .map(|element| match element {
-            syn::Expr::Path(path) => Ok(path.path.clone()),
-            other => Err(Error::new_spanned(
-                other,
-                "each entry in `requires` must be a fixture type name",
-            )),
-        })
-        .collect()
+    let mut errors: Option<Error> = None;
+    let mut paths = Vec::new();
+
+    for element in &array.elems {
+        match element {
+            syn::Expr::Path(path) => paths.push(path.path.clone()),
+            other => {
+                let mut err = Error::new_spanned(
+                    other,
+                    "each entry in `requires` must be a fixture type name",
+                );
+                err.combine(Error::new_spanned(
+                    other,
+                    "note: expected a type path (e.g. `TokenFixture` or `path::to::Fixture`)",
+                ));
+                match &mut errors {
+                    Some(e) => e.combine(err),
+                    None => errors = Some(err),
+                }
+            }
+        }
+    }
+
+    if let Some(err) = errors {
+        return Err(err);
+    }
+
+    Ok(paths)
 }
 
 /// Returns the first path that appears more than once in `paths`.
 fn first_duplicate(paths: &[syn::Path]) -> Option<&syn::Path> {
     for (index, path) in paths.iter().enumerate() {
-        let name = path_name(path);
-        if paths[..index].iter().any(|prior| path_name(prior) == name) {
+        let name = normalize_path_name(path);
+        if paths[..index]
+            .iter()
+            .any(|prior| normalize_path_name(prior) == name)
+        {
             return Some(path);
         }
     }
     None
 }
 
+/// Returns the canonical identity string for a dependency path.
+///
+/// Normalizes paths by their trailing identifier so that unqualified paths like
+/// `TokenFixture` and qualified paths like `crate::fixtures::TokenFixture` are
+/// recognized as identical types during duplicate and cycle detection.
+fn normalize_path_name(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .unwrap_or_default()
+}
+
 /// Renders a path as the `::`-joined source text of its segments.
+#[allow(dead_code)]
 fn path_name(path: &syn::Path) -> String {
     path.segments
         .iter()
@@ -294,15 +346,29 @@ fn dependency_graph_impl(
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
     let deps_tuple = quote! { (#(#requires,)*) };
-    let deps_setup = quote! { (#(<#requires as crucible_fixture_graph::FixtureDeps>::setup_checked(),)*) };
+    let deps_setup =
+        quote! { (#(<#requires as crucible_fixture_graph::FixtureDeps>::setup_checked(),)*) };
     let dep_count = requires.len();
-    let dep_names = requires.iter().map(path_name);
+    let dep_names = requires.iter().map(normalize_path_name);
 
     // Each dependency must itself be acyclic before this fixture can be, so a
     // cycle becomes an obligation with no base case and the compiler rejects it
     // rather than accepting a graph that could never be constructed.
     let acyclic_bounds = requires.iter().map(|dependency| {
         quote! { #dependency: crucible_fixture_graph::AcyclicFixture }
+    });
+
+    // Fully qualified type equality assertions in the generated AcyclicFixture trait
+    // implementation. Forces the compiler to verify that each dependency path resolves
+    // to a concrete type implementing AcyclicFixture, preventing cycles introduced
+    // by path aliases or re-exports.
+    let type_assertions = requires.iter().map(|dep| {
+        quote! {
+            const _: fn() = || {
+                fn _assert_acyclic<T: ?Sized + crucible_fixture_graph::AcyclicFixture>() {}
+                _assert_acyclic::<#dep>();
+            };
+        }
     });
 
     quote! {
@@ -325,6 +391,8 @@ fn dependency_graph_impl(
                 #where_clause
             {
             }
+
+            #(#type_assertions)*
         };
 
         impl #impl_generics #ident #ty_generics #where_clause {
@@ -397,6 +465,10 @@ fn has_derive(attrs: &[syn::Attribute], name: &str) -> bool {
 #[proc_macro_derive(Fixture, attributes(contract_client))]
 pub fn fixture_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    expand_fixture_derive(input).into()
+}
+
+fn expand_fixture_derive(input: DeriveInput) -> proc_macro2::TokenStream {
     let name = input.ident.clone();
 
     let mut has_debug = false;
@@ -422,6 +494,9 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
     let mut field_bindings = Vec::new();
     let mut field_inits = Vec::new();
     let mut has_env = false;
+    // Hygienic temporary for the generated MockEnv so a caller-side `env`
+    // binding cannot accidentally shadow or collide with the macro injection.
+    let env_ident = syn::Ident::new("__crucible_env", proc_macro2::Span::mixed_site());
 
     if let Data::Struct(data) = &ast.data {
         if let Fields::Named(fields) = &data.fields {
@@ -472,15 +547,15 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
                         contract_types.push(ct.clone());
                         field_bindings.push(quote! {
                             let #field_name = <#field_ty>::new(
-                                env.inner(),
-                                &env.contract_id::<#ct>(),
+                                #env_ident.inner(),
+                                &#env_ident.contract_id::<#ct>()
                             );
                         });
                         field_inits.push(quote! { #field_name, });
                     }
                 } else {
                     field_bindings.push(quote! {
-                        let #field_name = Default::default();
+                        let #field_name = ::core::default::Default::default();
                     });
                     field_inits.push(quote! { #field_name, });
                 }
@@ -490,17 +565,16 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
 
     if !has_env {
         return syn::Error::new_spanned(name, "#[derive(Fixture)] requires an `env: MockEnv` field")
-            .to_compile_error()
-            .into();
+            .to_compile_error();
     }
 
     let with_contracts = contract_types.iter().map(|ty| quote! { .with_contract::<#ty>() });
-    let env_init = quote! { MockEnv::builder() #(#with_contracts)* .build() };
+    let env_init = quote! { ::crucible::MockEnv::builder() #(#with_contracts)* .build() };
 
     // A derive macro only *adds* items; re-emitting the struct would define it
     // twice. `Debug` likewise cannot be injected from a derive, so the field
     // walk below reads the original input rather than a rewritten copy.
-    let expanded = quote! {
+    quote! {
         impl #name {
             /// Creates a new instance with all fields initialized.
             ///
@@ -508,19 +582,17 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
             /// a fresh `MockEnv` and wires all `#[contract_client]` fields. Other
             /// fields (besides `env`) are set to their `Default` value.
             pub fn setup() -> Self {
-                let env = #env_init;
+                let #env_ident = #env_init;
                 // Fields are bound before the struct literal so `env` is still
                 // borrowable while the contract clients are built.
                 #(#field_bindings)*
                 Self {
-                    env,
+                    env: #env_ident,
                     #(#field_inits)*
                 }
             }
         }
-    };
-
-    expanded.into()
+    }
 }
 
 /// Turns a function into a property-based fuzz test.
@@ -541,10 +613,12 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
 /// * `shrink = N` — maximum shrink steps (default 1024).
 /// * `seed = N` — fix the seed, making the run fully reproducible.
 /// * `size = N` — soft budget bounding generated collection lengths (default 32).
+/// * `max_depth = N` — recursion depth cap for nested generators (default 8).
 ///
 /// Unset arguments fall back to the `CRUCIBLE_QUICKCHECK_CASES`,
-/// `CRUCIBLE_QUICKCHECK_SHRINK` and `CRUCIBLE_QUICKCHECK_SEED` environment
-/// variables, then to the defaults above.
+/// `CRUCIBLE_QUICKCHECK_SHRINK`, `CRUCIBLE_QUICKCHECK_SEED` and
+/// `CRUCIBLE_QUICKCHECK_MAX_DEPTH` environment variables, then to the defaults
+/// above.
 ///
 /// # Example
 ///
@@ -571,8 +645,9 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
 ///
 /// # Generated code
 ///
-/// The body is moved into a closure that destructures the generated tuple, so
-/// parameter names and patterns work exactly as written:
+/// The body is moved into a closure with normalized tuple argument identifiers
+/// (`arg_0, arg_1, ...`) that are destructured in the block preamble, so
+/// parameter names, mutable bindings, and patterns work exactly as written:
 ///
 /// ```rust,ignore
 /// #[test]
@@ -580,7 +655,11 @@ pub fn fixture_derive(input: TokenStream) -> TokenStream {
 ///     crucible::quickcheck::check::<(i64, i64), _>(
 ///         "addition_is_commutative",
 ///         crucible::quickcheck::Config { cases: 32, seed: Some(42), ..Default::default() },
-///         |(a, b)| { /* original body */ },
+///         |(arg_0, arg_1)| {
+///             let a = arg_0;
+///             let b = arg_1;
+///             /* original body */
+///         },
 ///     );
 /// }
 /// ```
@@ -598,13 +677,14 @@ pub fn quickcheck(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-/// The `cases` / `shrink` / `seed` / `size` arguments of `#[quickcheck]`.
+/// The `cases` / `shrink` / `seed` / `size` / `max_depth` arguments of `#[quickcheck]`.
 #[derive(Default)]
 struct QuickcheckArgs {
     cases: Option<syn::Expr>,
     shrink: Option<syn::Expr>,
     seed: Option<syn::Expr>,
     size: Option<syn::Expr>,
+    max_depth: Option<syn::Expr>,
 }
 
 impl QuickcheckArgs {
@@ -629,10 +709,12 @@ impl QuickcheckArgs {
                 &mut parsed.seed
             } else if meta.path.is_ident("size") {
                 &mut parsed.size
+            } else if meta.path.is_ident("max_depth") {
+                &mut parsed.max_depth
             } else {
                 return Err(Error::new_spanned(
                     &meta.path,
-                    "unknown #[quickcheck] argument; expected one of `cases`, `shrink`, `seed`, `size`",
+                    "unknown #[quickcheck] argument; expected one of `cases`, `shrink`, `seed`, `size`, `max_depth`",
                 ));
             };
 
@@ -654,25 +736,53 @@ fn expand_quickcheck(
     args: QuickcheckArgs,
     func: syn::ItemFn,
 ) -> Result<proc_macro2::TokenStream, Error> {
+    // Bind every ItemFn field explicitly so syn 2.x/3.x AST additions (e.g.
+    // `modifiers`) surface as compile errors here instead of being silently
+    // dropped by `..`, which previously masked missing-attribute / return-type
+    // diagnostics for #[crucible::quickcheck] / #[test] wrappers.
     let syn::ItemFn {
         attrs,
         vis,
+        modifiers,
         sig,
         block,
-        ..
     } = func;
 
-    if let Some(asyncness) = sig.asyncness {
+    if let Some(defaultness) = &modifiers.defaultness {
+        return Err(Error::new_spanned(
+            defaultness,
+            "#[quickcheck] does not support `default` function modifiers",
+        ));
+    }
+    if let Some(asyncness) = &sig.asyncness {
         return Err(Error::new_spanned(
             asyncness,
             "#[quickcheck] does not support async functions",
         ));
     }
-    if !matches!(sig.output, syn::ReturnType::Default) {
+    if let Some(constness) = &sig.constness {
         return Err(Error::new_spanned(
-            &sig.output,
-            "#[quickcheck] properties must return `()`; assert inside the body instead",
+            constness,
+            "#[quickcheck] does not support const functions",
         ));
+    }
+    if let Some(abi) = &sig.abi {
+        return Err(Error::new_spanned(
+            abi,
+            "#[quickcheck] does not support functions with an explicit ABI",
+        ));
+    }
+    // Explicit return-signature validation: only bare `()` / omitted return is
+    // allowed so Result/Option/typed returns fail at expansion time with a
+    // clear diagnostic rather than expanding into a broken #[test].
+    match &sig.output {
+        syn::ReturnType::Default => {}
+        syn::ReturnType::Type(_, ty) => {
+            return Err(Error::new_spanned(
+                ty,
+                "#[quickcheck] properties must return `()`; assert inside the body instead",
+            ));
+        }
     }
     if sig.inputs.is_empty() {
         return Err(Error::new_spanned(
@@ -683,8 +793,10 @@ fn expand_quickcheck(
     }
 
     // Split the parameter list into the patterns to destructure and the types
-    // to generate. A generated tuple is destructured back into the original
-    // patterns, so the body needs no rewriting.
+    // to generate. Function parameter patterns are normalized into fresh
+    // `arg_0, arg_1, ...` identifiers in the closure header, and destructured
+    // back into the original patterns via preamble `let #pat = #ident;` statements
+    // at the beginning of the inner test block.
     let mut patterns = Vec::new();
     let mut types = Vec::new();
     for arg in &sig.inputs {
@@ -702,6 +814,11 @@ fn expand_quickcheck(
         }
     }
 
+    let arg_idents: Vec<syn::Ident> = (0..patterns.len())
+        .map(|i| syn::Ident::new(&format!("arg_{i}"), proc_macro2::Span::call_site()))
+        .collect();
+    let stmts = &block.stmts;
+
     let name = &sig.ident;
     let name_literal = name.to_string();
     let generics = &sig.generics;
@@ -717,14 +834,22 @@ fn expand_quickcheck(
     let cases = field(&args.cases, "cases");
     let shrink = field(&args.shrink, "shrink_iters");
     let size = field(&args.size, "size");
+    let max_depth = field(&args.max_depth, "max_depth");
     // `seed` is an `Option<u64>` in the config, so the literal has to be wrapped.
     let seed = match &args.seed {
         Some(expr) => quote! { seed: ::core::option::Option::Some(#expr), },
         None => quote! {},
     };
 
+    // Preserve outer attributes from the source AST — especially `///` doc
+    // comments (`#[doc = ...]`) — so IDE hover tooltips and
+    // `cargo test -- --nocapture` summaries keep the author's documentation.
+    let doc_attrs = attrs.iter().filter(|attr| attr.path().is_ident("doc"));
+    let other_attrs = attrs.iter().filter(|attr| !attr.path().is_ident("doc"));
+
     Ok(quote! {
-        #(#attrs)*
+        #(#doc_attrs)*
+        #(#other_attrs)*
         #[test]
         #vis fn #name #generics () #where_clause {
             ::crucible::quickcheck::check::<( #(#types,)* ), _>(
@@ -734,10 +859,215 @@ fn expand_quickcheck(
                     #shrink
                     #seed
                     #size
+                    #max_depth
                     ..::core::default::Default::default()
                 },
-                |( #(#patterns,)* )| #block,
+                |( #(#arg_idents,)* )| {
+                    #( let #patterns = #arg_idents; )*
+                    #(#stmts)*
+                },
             );
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fixture_derive_hygienic_contract_client_expansion() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            struct MyFixture {
+                env: MockEnv,
+                #[contract_client(contract = MyContract)]
+                client: MyClient,
+                count: u32,
+            }
+        };
+
+        let generated = expand_fixture_derive(input).to_string();
+
+        // Must qualify MockEnv as ::crucible::MockEnv
+        assert!(
+            generated.contains(":: crucible :: MockEnv :: builder ()"),
+            "Expected ::crucible::MockEnv::builder(), got: {}",
+            generated
+        );
+
+        // Must register contract
+        assert!(
+            generated.contains(". with_contract :: < MyContract > ()"),
+            "Expected .with_contract::<MyContract>(), got: {}",
+            generated
+        );
+
+        // Must bind client using hygienic __crucible_env.inner() and contract_id
+        assert!(
+            generated.contains("< MyClient > :: new (__crucible_env . inner () , & __crucible_env . contract_id :: < MyContract > ())"),
+            "Expected hygienic client initialization, got: {}",
+            generated
+        );
+
+        // Must initialize non-client field with ::core::default::Default::default()
+        assert!(
+            generated.contains(":: core :: default :: Default :: default ()"),
+            "Expected ::core::default::Default::default(), got: {}",
+            generated
+        );
+
+        // Must initialize struct with env: __crucible_env
+        assert!(
+            generated.contains("env : __crucible_env"),
+            "Expected env: __crucible_env, got: {}",
+            generated
+        );
+    }
+
+    /// `syn::Error`'s `Display` only renders the first message, so assertions
+    /// about combined diagnostic notes must inspect the compiler rendering.
+    fn diagnostics(err: &Error) -> String {
+        err.to_compile_error().to_string()
+    }
+
+    #[test]
+    fn test_parse_fixture_args_empty() {
+        let args = quote! {};
+        let result = parse_fixture_args(args).expect("empty args should succeed");
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_parse_fixture_args_valid() {
+        let args = quote! { requires = [TokenFixture, OracleFixture] };
+        let result = parse_fixture_args(args).expect("valid args should succeed");
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].segments.last().unwrap().ident, "TokenFixture");
+        assert_eq!(result[1].segments.last().unwrap().ident, "OracleFixture");
+    }
+
+    #[test]
+    fn test_parse_fixture_args_syntax_error_preserves_cause() {
+        // Consecutive commas in array is a syn syntax error
+        let args = quote! { requires = [TokenFixture,,] };
+        let err = parse_fixture_args(args).expect_err("syntax error must fail");
+        let err_msg = diagnostics(&err);
+        // Preserves underlying syn error cause
+        assert!(
+            err_msg.contains("expected") || err_msg.contains("unexpected"),
+            "Expected underlying syn error, got: {err_msg}"
+        );
+        // And chains the diagnostic note indicating expected format
+        assert!(
+            err_msg.contains("#[fixture] takes no arguments other than `requires = [..]`"),
+            "Expected combined diagnostic note, got: {err_msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_fixture_args_non_array_value() {
+        let args = quote! { requires = "TokenFixture" };
+        let err = parse_fixture_args(args).expect_err("string literal should fail");
+        let err_msg = diagnostics(&err);
+        assert!(err_msg.contains("`requires` expects a list of fixture types"));
+        assert!(err_msg.contains("note: expected an array of fixture type names"));
+    }
+
+    #[test]
+    fn test_parse_fixture_args_invalid_element_type() {
+        let args = quote! { requires = [123, "invalid"] };
+        let err = parse_fixture_args(args).expect_err("non-path elements must fail");
+        let err_msg = diagnostics(&err);
+        assert!(err_msg.contains("each entry in `requires` must be a fixture type name"));
+        assert!(err_msg.contains("note: expected a type path"));
+    }
+
+    #[test]
+    fn test_parse_fixture_args_unrecognized_argument() {
+        let args = quote! { invalid_arg = [TokenFixture] };
+        let err = parse_fixture_args(args).expect_err("unknown argument must fail");
+        let err_msg = diagnostics(&err);
+        assert!(err_msg.contains("#[fixture] takes no arguments other than `requires = [..]`"));
+        assert!(err_msg.contains("note: expected syntax is `#[fixture(requires = [..])]`"));
+    }
+
+    #[test]
+    fn test_quickcheck_normalizes_patterns_and_emits_preamble() {
+        let input: syn::ItemFn = syn::parse_quote! {
+            fn test_patterns(mut x: u32, ref y: u32, (a, b): (u16, u16)) {
+                x += 1;
+                let _ = *y;
+                let _ = a + b;
+            }
+        };
+
+        let generated = expand_quickcheck(QuickcheckArgs::default(), input)
+            .expect("expansion should succeed")
+            .to_string();
+
+        // Closure header must use normalized fresh identifiers `arg_0, arg_1, arg_2`
+        assert!(
+            generated.contains("| (arg_0 , arg_1 , arg_2 ,) |"),
+            "Expected normalized closure args `| (arg_0 , arg_1 , arg_2 ,) |`, got: {generated}"
+        );
+
+        // Inner test block must start with preamble destructuring statements
+        assert!(
+            generated.contains("let mut x = arg_0 ;"),
+            "Expected preamble `let mut x = arg_0 ;`, got: {generated}"
+        );
+        assert!(
+            generated.contains("let ref y = arg_1 ;"),
+            "Expected preamble `let ref y = arg_1 ;`, got: {generated}"
+        );
+        assert!(
+            generated.contains("let (a , b) = arg_2 ;"),
+            "Expected preamble `let (a , b) = arg_2 ;`, got: {generated}"
+        );
+    }
+
+    #[test]
+    fn test_quickcheck_single_mut_parameter() {
+        let input: syn::ItemFn = syn::parse_quote! {
+            fn prop_single_mut(mut count: u32) {
+                count += 1;
+            }
+        };
+
+        let generated = expand_quickcheck(QuickcheckArgs::default(), input)
+            .expect("expansion should succeed")
+            .to_string();
+
+        assert!(
+            generated.contains("| (arg_0 ,) |"),
+            "Expected closure header `| (arg_0 ,) |`, got: {generated}"
+        );
+        assert!(
+            generated.contains("let mut count = arg_0 ;"),
+            "Expected preamble `let mut count = arg_0 ;`, got: {generated}"
+        );
+    }
+
+    #[test]
+    fn test_quickcheck_struct_pattern_destructuring() {
+        let input: syn::ItemFn = syn::parse_quote! {
+            fn prop_struct(Point { x, y }: Point) {
+                assert_eq!(x, y);
+            }
+        };
+
+        let generated = expand_quickcheck(QuickcheckArgs::default(), input)
+            .expect("expansion should succeed")
+            .to_string();
+
+        assert!(
+            generated.contains("| (arg_0 ,) |"),
+            "Expected closure header `| (arg_0 ,) |`, got: {generated}"
+        );
+        assert!(
+            generated.contains("let Point { x , y } = arg_0 ;"),
+            "Expected preamble `let Point {{ x , y }} = arg_0 ;`, got: {generated}"
+        );
+    }
+}
+

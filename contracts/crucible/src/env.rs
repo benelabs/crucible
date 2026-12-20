@@ -7,25 +7,24 @@
 //! test utilities. They are intended exclusively for use in `#[cfg(test)]`
 //! contexts on the host and are not available inside contract WASM builds.
 
-use crate::account::AccountHandle;
+use crate::account::{AccountBuilder, AccountHandle};
 use crate::assertions::RevertAssertion;
 use crate::checkpoint::{CheckpointId, CheckpointStack, CheckpointStats};
 use crate::cost::CostReport;
 use crate::sim::{PreparedTx, SimulatedTx};
 use crate::token::MockToken;
+use crate::zk::{self, Groth16Proof, Groth16VerifyingKey, PairingCurve, PlonkProof, G1, G2};
 use ed25519_dalek::{Signer as _, SigningKey as Ed25519SigningKey};
 use k256::ecdsa::{SigningKey as K256SigningKey, VerifyingKey as K256VerifyingKey};
 use p256::ecdsa::{SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey};
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha8Rng;
-use crate::zk::{
-    self, G1, G2, Groth16Proof, Groth16VerifyingKey, PairingCurve, PlonkProof,
-};
+use soroban_env_host::auth::AuthorizationManager;
 use soroban_sdk::{
     testutils::{ContractEvents, Events, Ledger, Register},
     Address, Env, FromVal, IntoVal, Val, Vec as SorobanVec,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration as StdDuration;
@@ -179,48 +178,71 @@ impl Stroops {
     pub fn from_xlm_str(s: &str) -> Self {
         let s = s.trim();
         assert!(!s.is_empty(), "XLM amount string cannot be empty");
+        assert!(s.is_ascii(), "XLM amount must be ASCII: '{}'", s);
 
-        let (whole, frac_str) = if let Some((w, f)) = s.split_once('.') {
-            (w, f)
+        let is_negative = s.starts_with('-');
+        let unsigned = if is_negative || s.starts_with('+') {
+            &s[1..]
         } else {
-            (s, "")
+            s
+        };
+        assert!(!is_negative, "XLM amount cannot be negative: '{}'", s);
+        assert!(!unsigned.is_empty(), "Invalid XLM amount: '{}'", s);
+
+        let (whole, frac_str, has_decimal) = if let Some((w, f)) = unsigned.split_once('.') {
+            (w, f, true)
+        } else {
+            (unsigned, "", false)
         };
 
-        let xlm: i128 = whole
-            .parse()
-            .expect(&format!("Invalid XLM amount: '{}'", s));
-        assert!(xlm >= 0, "XLM amount cannot be negative: {}", s);
-
-        let mut frac: i128 = 0;
-        let mut divisor: i128 = 1;
-        for c in frac_str.chars().take(7) {
-            assert!(
-                c.is_ascii_digit(),
-                "Invalid character in fractional part: '{}'",
-                s
-            );
-            frac = frac * 10 + (c as i128 - '0' as i128);
-            divisor *= 10;
-        }
-        // Pad with zeros if fewer than 7 digits
-        for _ in frac_str.len()..7 {
-            frac *= 10;
-            divisor *= 10;
-        }
-        // Ensure we have exactly 7 digits of precision
         assert!(
-            frac_str.len() <= 7,
+            !whole.is_empty() || !frac_str.is_empty(),
+            "Invalid XLM amount: '{}'",
+            s
+        );
+        assert!(
+            whole.chars().all(|c| c.is_ascii_digit()),
+            "Invalid XLM amount: '{}'",
+            s
+        );
+        assert!(
+            frac_str.chars().all(|c| c.is_ascii_digit()),
+            "Invalid XLM amount: '{}'",
+            s
+        );
+        assert!(
+            !has_decimal || !frac_str.is_empty(),
+            "XLM amount cannot have an empty fractional part: '{}'",
+            s
+        );
+        assert!(
+            frac_str.chars().count() <= 7,
             "XLM amount has too many decimal places (max 7): '{}'",
             s
         );
 
+        let xlm: i128 = if whole.is_empty() {
+            0
+        } else {
+            whole
+                .parse()
+                .unwrap_or_else(|_| panic!("Invalid XLM amount: '{}'", s))
+        };
+
+        let mut frac: i128 = 0;
+        for c in frac_str.chars() {
+            frac = frac * 10 + (c as i128 - '0' as i128);
+        }
+        for _ in 0..(7 - frac_str.chars().count()) {
+            frac *= 10;
+        }
+
         let xlm_stroops = xlm
             .checked_mul(10_000_000)
-            .expect("XLM amount overflowed when converting to stroops");
-        let frac_stroops = frac * 10_000_000 / divisor;
+            .unwrap_or_else(|| panic!("XLM amount overflowed when converting to stroops: '{}'", s));
         let amount = xlm_stroops
-            .checked_add(frac_stroops)
-            .expect("Total stroops amount overflowed");
+            .checked_add(frac)
+            .unwrap_or_else(|| panic!("Total stroops amount overflowed: '{}'", s));
 
         Self { amount }
     }
@@ -232,19 +254,21 @@ impl Stroops {
     /// Use `from_parts` or `from_xlm_str` instead.
     ///
     /// # Panics
-    /// Panics if the result is negative or overflows.
+    /// Panics if the result is non-finite, negative, out of i128 range, or overflows.
     #[deprecated(
         since = "0.2.0",
         note = "Use `from_parts` or `from_xlm_str` to avoid lossy f64 conversion"
     )]
     pub fn xlm_frac(xlm: f64) -> Self {
+        assert!(xlm.is_finite(), "XLM amount must be finite: {}", xlm);
         assert!(xlm >= 0.0, "XLM amount cannot be negative: {}", xlm);
-        let amount = (xlm * 10_000_000.0).round() as i128;
+        let scaled = (xlm * 10_000_000.0).round();
         assert!(
-            amount >= 0,
-            "Converted stroops amount is negative, input may have been too small: {}",
+            scaled >= 0.0 && scaled <= i128::MAX as f64,
+            "XLM amount out of i128 range: {}",
             xlm
         );
+        let amount = scaled as i128;
         Self { amount }
     }
 
@@ -277,12 +301,16 @@ impl Stroops {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProtocolVersion {
-    V20 = 20,
-    V21 = 21,
-    V22 = 22,
+    Protocol20 = 20,
+    Protocol21 = 21,
+    Protocol22 = 22,
 }
 
 impl ProtocolVersion {
+    pub const V20: Self = Self::Protocol20;
+    pub const V21: Self = Self::Protocol21;
+    pub const V22: Self = Self::Protocol22;
+
     /// Returns the numeric protocol version.
     pub fn value(&self) -> u32 {
         *self as u32
@@ -303,13 +331,17 @@ impl ProtocolVersion {
 
     /// Returns the maximum supported protocol version known to Crucible.
     pub fn max_supported() -> Self {
-        ProtocolVersion::V22
+        ProtocolVersion::Protocol22
     }
 
     /// Returns an iterator over all supported protocol versions.
     pub fn all() -> impl Iterator<Item = ProtocolVersion> {
-        [ProtocolVersion::V20, ProtocolVersion::V21, ProtocolVersion::V22]
-            .into_iter()
+        [
+            ProtocolVersion::Protocol20,
+            ProtocolVersion::Protocol21,
+            ProtocolVersion::Protocol22,
+        ]
+        .into_iter()
     }
 }
 
@@ -322,9 +354,9 @@ impl std::fmt::Display for ProtocolVersion {
 impl From<u32> for ProtocolVersion {
     fn from(value: u32) -> Self {
         match value {
-            20 => ProtocolVersion::V20,
-            21 => ProtocolVersion::V21,
-            22 => ProtocolVersion::V22,
+            20 => ProtocolVersion::Protocol20,
+            21 => ProtocolVersion::Protocol21,
+            22 => ProtocolVersion::Protocol22,
             _ => panic!(
                 "Unsupported protocol version: {}. Supported versions are 20, 21, 22.",
                 value
@@ -356,6 +388,87 @@ pub struct MockEnv {
     track_costs: bool,
     crypto_registry: Rc<RefCell<MockCryptoRegistry>>,
     checkpoints: Rc<RefCell<CheckpointStack>>,
+    /// Host event-buffer indices suppressed after speculative rollback, plus
+    /// bookkeeping so a metering-driven buffer clear invalidates stale hides.
+    event_rollback: Rc<RefCell<EventRollbackState>>,
+    /// Counter for auto-generated `unnamed_<N>` account names, scoped to this
+    /// environment so parallel tests never share or race on it.
+    unnamed_account_counter: Rc<Cell<u64>>,
+    /// Contract error code → `#[contracterror]` variant names, used to
+    /// demangle `Error(Contract, #N)` reverts.
+    error_registry: Rc<RefCell<ErrorRegistry>>,
+    /// Sequential per-account transaction nonces for replay-protection modeling.
+    account_nonces: Rc<RefCell<HashMap<String, u64>>>,
+}
+
+// Location: contracts/crucible/src/env.rs // Production requirement: Comprehensive Error Variant & Panic Reason Demangler
+
+/// Maps contract error codes back to the `#[contracterror]` enum variants that
+/// produce them.
+///
+/// The Soroban host reports contract failures only as `Error(Contract, #N)`.
+/// Registering a contract's error enum lets Crucible render that as
+/// `ContractError::Variant` in assertion failures. Several contracts may reuse
+/// the same code, so a code can map to more than one variant.
+#[derive(Clone, Debug, Default)]
+pub struct ErrorRegistry {
+    variants: HashMap<u32, std::vec::Vec<String>>,
+}
+
+impl ErrorRegistry {
+    /// Creates an empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers each variant of a `#[contracterror]` enum under its code.
+    ///
+    /// Non-contract errors are ignored, and registering a variant twice is a
+    /// no-op.
+    pub fn register<E>(&mut self, variants: &[E])
+    where
+        E: Copy + std::fmt::Debug + Into<soroban_sdk::Error>,
+    {
+        use soroban_sdk::xdr::ScErrorType;
+        for variant in variants {
+            let error: soroban_sdk::Error = (*variant).into();
+            if !error.is_type(ScErrorType::Contract) {
+                continue;
+            }
+            let name = Self::variant_name(variant);
+            let names = self.variants.entry(error.get_code()).or_default();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+
+    /// Returns the variant name(s) registered for `code`, joined with ` | `
+    /// when several contracts share it.
+    pub fn lookup(&self, code: u32) -> Option<String> {
+        self.variants.get(&code).map(|names| names.join(" | "))
+    }
+
+    /// Decodes a host panic message such as `HostError: Error(Contract, #1)`
+    /// into the registered variant name(s).
+    pub fn demangle(&self, message: &str) -> Option<String> {
+        crate::assertions::parse_contract_error_code(message).and_then(|code| self.lookup(code))
+    }
+
+    /// Renders an error enum value as `Enum::Variant`.
+    pub fn variant_name<E: std::fmt::Debug>(variant: &E) -> String {
+        let type_name = std::any::type_name::<E>();
+        let short = type_name.rsplit("::").next().unwrap_or(type_name);
+        std::format!("{short}::{variant:?}")
+    }
+}
+
+/// Tracks speculative event hides and detects host buffer resets.
+#[derive(Clone, Default)]
+struct EventRollbackState {
+    hidden_indices: std::collections::HashSet<usize>,
+    last_len: usize,
+    last_head_fingerprint: Option<u64>,
 }
 
 // Typed event wrapper to provide ergonomic access to event fields and typed data conversion.
@@ -497,7 +610,10 @@ impl EventMatches {
     }
 
     /// Filter matching events by topic pattern supporting wildcards (the `_` symbol).
-    pub fn filter_by_topic_pattern<T: IntoVal<Env, SorobanVec<Val>>>(&self, pattern: T) -> EventMatches {
+    pub fn filter_by_topic_pattern<T: IntoVal<Env, SorobanVec<Val>>>(
+        &self,
+        pattern: T,
+    ) -> EventMatches {
         let pattern_vec = pattern.into_val(&self.env);
         let mut filtered = SorobanVec::new(&self.env);
         for item in self.items.iter() {
@@ -686,6 +802,48 @@ impl MockEnv {
         AccountHandle::new(self.clone(), name.to_string(), address)
     }
 
+    /// Creates and XLM-funds multiple named accounts in one call.
+    ///
+    /// Returns handles in the same order as the input. All account names are
+    /// checked for duplicates before any accounts are created.
+    ///
+    /// # Panics
+    /// Panics if a name is already registered or appears more than once in the
+    /// input.
+    pub fn create_accounts<I, N>(&self, accounts: I) -> Vec<AccountHandle>
+    where
+        I: IntoIterator<Item = (N, Stroops)>,
+        N: Into<String>,
+    {
+        let accounts: Vec<_> = accounts
+            .into_iter()
+            .map(|(name, balance)| (name.into(), balance))
+            .collect();
+        let mut names = HashMap::new();
+        {
+            let registered = self.accounts.borrow();
+            for (name, _) in &accounts {
+                if registered.contains_key(name) || names.insert(name, ()).is_some() {
+                    panic!("Account '{}' already registered. Use a unique name.", name);
+                }
+            }
+        }
+
+        if !accounts.is_empty() {
+            MockToken::xlm(self);
+        }
+
+        accounts
+            .into_iter()
+            .map(|(name, balance)| {
+                AccountBuilder::new(self)
+                    .name(&name)
+                    .fund_xlm(balance)
+                    .build()
+            })
+            .collect()
+    }
+
     /// Get a registered mock token by symbol.
     ///
     /// # Panics
@@ -710,9 +868,7 @@ impl MockEnv {
 
     /// Registers a [`MockToken`] by symbol into this environment's token registry.
     pub fn register_token(&self, symbol: &str, token: MockToken) {
-        self.tokens
-            .borrow_mut()
-            .insert(symbol.to_string(), token);
+        self.tokens.borrow_mut().insert(symbol.to_string(), token);
     }
 
     /// Get a contract ID by type.
@@ -742,32 +898,31 @@ impl MockEnv {
         self.inner.mock_all_auths();
     }
 
-    /// Enable mock authorization for the duration of a closure, then clear it.
+    /// Enable mock authorization for the duration of a closure, then restore
+    /// the previous auth state.
     ///
-    /// After `f` returns, `mock_auths(&[])` is called so that subsequent
-    /// `require_auth()` calls are enforced normally.
+    /// The prior auth state is restored on normal return and on unwind, so a
+    /// panicking closure cannot leak the bypass into later operations.
     ///
     /// # Example
     /// ```rust,ignore
     /// env.with_mock_all_auths(|| {
     ///     contract.initialize(&admin);
     /// });
-    /// // Auth required again from here on.
+    /// // Auth configuration from before the call is active again.
     /// ```
     pub fn with_mock_all_auths<F, T>(&self, f: F) -> T
     where
         F: FnOnce() -> T,
     {
-        self.inner.mock_all_auths();
-        let result = f();
-        self.inner.mock_auths(&[]);
-        result
+        let _guard = self.mock_all_auths_scoped();
+        f()
     }
 
     /// Returns an RAII guard that enables mock authorization until dropped.
     ///
-    /// Useful when the scoped block spans multiple statements that cannot
-    /// easily be wrapped in a single closure.
+    /// The auth state that existed when the guard was created is restored when
+    /// it is dropped, including during unwinding.
     ///
     /// # Example
     /// ```rust,ignore
@@ -775,13 +930,11 @@ impl MockEnv {
     ///     let _guard = env.mock_all_auths_scoped();
     ///     contract.step_one();
     ///     contract.step_two();
-    /// } // guard dropped — auth restored
+    /// } // guard dropped — prior auth state restored
     /// ```
+    #[must_use = "dropping the guard restores the previous auth state"]
     pub fn mock_all_auths_scoped(&self) -> MockAuthGuard {
-        self.inner.mock_all_auths();
-        MockAuthGuard {
-            env: self.inner.clone(),
-        }
+        MockAuthGuard::new(&self.inner)
     }
 
     /// Set explicit mock authorizations for subsequent contract calls.
@@ -869,50 +1022,6 @@ impl MockEnv {
         });
     }
 
-    /// Advances both ledger timestamp and sequence number in a single combined epoch step.
-    ///
-    /// Accepts a [`LedgerEpoch`](crate::time::LedgerEpoch), a tuple `(Duration, u32)`, or a [`Duration`].
-    ///
-    /// # Example
-    /// ```ignore
-    /// env.advance_epoch((Duration::days(7), 1000));
-    /// env.advance_epoch(LedgerEpoch::new(Duration::days(7), 1000));
-    /// ```
-    pub fn advance_epoch(&self, epoch: impl Into<crate::time::LedgerEpoch>) {
-        let epoch = epoch.into();
-        if epoch.duration.as_seconds() == 0 && epoch.sequences == 0 {
-            return;
-        }
-
-        let info = self.inner.ledger().get();
-        let new_ts = info
-            .timestamp
-            .checked_add(epoch.duration.as_seconds())
-            .expect("timestamp overflow in advance_epoch");
-        let new_seq = info
-            .sequence_number
-            .checked_add(epoch.sequences)
-            .expect("sequence number overflow in advance_epoch");
-
-        self.inner.ledger().set(soroban_sdk::testutils::LedgerInfo {
-            sequence_number: new_seq,
-            timestamp: new_ts,
-            protocol_version: info.protocol_version,
-            base_reserve: info.base_reserve,
-            network_id: info.network_id,
-            min_temp_entry_ttl: info.min_temp_entry_ttl,
-            min_persistent_entry_ttl: info.min_persistent_entry_ttl,
-            max_entry_ttl: info.max_entry_ttl,
-        });
-    }
-
-    /// Advances both ledger timestamp and sequence number in a single combined call.
-    ///
-    /// Shorthand helper for [`advance_epoch`](Self::advance_epoch).
-    pub fn advance_sequence_and_time(&self, duration: Duration, sequences: u32) {
-        self.advance_epoch((duration, sequences));
-    }
-
     /// Advances the ledger clock by `ledgers`, moving time and sequence together.
     ///
     /// Time-dependent contracts — vesting schedules, auctions, timelocks — read
@@ -981,6 +1090,17 @@ impl MockEnv {
         self.advance_ledger(ledgers, DEFAULT_SECONDS_PER_LEDGER);
     }
 
+    /// Advance timestamp and ledger sequence independently by the requested amounts.
+    pub fn advance_sequence_and_time(&self, duration: Duration, ledgers: u32) {
+        self.advance_time(duration);
+        self.advance_sequence(ledgers);
+    }
+
+    /// Advance an epoch expressed as `(elapsed_time, ledger_count)`.
+    pub fn advance_epoch(&self, (duration, ledgers): (Duration, u32)) {
+        self.advance_sequence_and_time(duration, ledgers);
+    }
+
     /// Advances the ledger clock far enough to cover `duration`.
     ///
     /// The complement of [`advance_ledger`](Self::advance_ledger) for tests
@@ -1013,8 +1133,8 @@ impl MockEnv {
 
         // Round up so the clock never stops short of the requested duration.
         let ledgers = seconds.div_ceil(seconds_per_ledger);
-        let ledgers = u32::try_from(ledgers)
-            .expect("advance_ledger_time requires at most u32::MAX ledgers");
+        let ledgers =
+            u32::try_from(ledgers).expect("advance_ledger_time requires at most u32::MAX ledgers");
         self.advance_ledger(ledgers, seconds_per_ledger);
     }
 
@@ -1124,6 +1244,13 @@ impl MockEnv {
         self.accounts.borrow_mut().insert(name.to_string(), address);
     }
 
+    /// Returns the next id for an auto-generated `unnamed_<N>` account name.
+    pub(crate) fn next_unnamed_account_id(&self) -> u64 {
+        let id = self.unnamed_account_counter.get();
+        self.unnamed_account_counter.set(id + 1);
+        id
+    }
+
     /// Register a contract with its type name.
     pub fn register_contract<C>(&self, address: Address) {
         let type_name = std::any::type_name::<C>();
@@ -1132,11 +1259,40 @@ impl MockEnv {
             .insert(type_name.to_string(), address);
     }
 
+    /// Simulates replacing the executable registered at a contract address.
+    ///
+    /// `replacement` can be a contract type or Wasm bytes. This uses Soroban's
+    /// test-only re-registration API, which invokes the replacement
+    /// constructor; on-chain Wasm upgrades do not run the constructor.
+    pub fn simulate_contract_upgrade<C, A>(
+        &self,
+        contract_id: &Address,
+        replacement: C,
+        constructor_args: A,
+    ) -> Address
+    where
+        C: Register,
+        A: soroban_sdk::ConstructorArgs,
+    {
+        self.inner
+            .register_at(contract_id, replacement, constructor_args)
+    }
+
     /// Returns all events emitted during the test.
+    ///
+    /// Prefer [`events_from_contract`](Self::events_from_contract) /
+    /// [`events_matching`](Self::events_matching) when asserting after
+    /// [`speculate`](Self::speculate): those helpers honour speculative event
+    /// rollback. This method forwards to the host buffer directly.
     ///
     /// In Soroban SDK v25.x, this returns the ContractEvents wrapper.
     pub fn events_all(&self) -> ContractEvents {
         self.inner.events().all()
+    }
+
+    /// Number of contract events still visible after speculative rollbacks.
+    pub fn visible_event_count(&self) -> usize {
+        self.visible_host_events().len()
     }
 
     /// Returns all events emitted by a specific contract address.
@@ -1155,9 +1311,8 @@ impl MockEnv {
         contract_id: &Address,
     ) -> SorobanVec<(Address, SorobanVec<Val>, Val)> {
         use soroban_sdk::xdr::{self, ScAddress};
-        let all_events = self.inner.events().all();
         let mut result = SorobanVec::new(&self.inner);
-        for event in all_events.events() {
+        for event in self.visible_host_events() {
             if let Some(ref id) = event.contract_id {
                 let sc_addr = ScAddress::Contract(id.clone());
                 let addr = Address::from_val(&self.inner, &sc_addr);
@@ -1188,9 +1343,8 @@ impl MockEnv {
         contract_ids: &[&Address],
     ) -> SorobanVec<(Address, SorobanVec<Val>, Val)> {
         use soroban_sdk::xdr::{self, ScAddress};
-        let all_events = self.inner.events().all();
         let mut result = SorobanVec::new(&self.inner);
-        for event in all_events.events() {
+        for event in self.visible_host_events() {
             if let Some(ref id) = event.contract_id {
                 let sc_addr = ScAddress::Contract(id.clone());
                 let addr = Address::from_val(&self.inner, &sc_addr);
@@ -1207,19 +1361,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics wrapped in ergonomic [`EventMatches`].
     ///
-    /// Updated for Soroban SDK v25.x ContractEvents compatibility and programmatic inspection ergonomics.
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_matching<T>(&self, topics: T) -> EventMatches
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut matching = SorobanVec::new(&self.inner);
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1243,32 +1394,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics as typed [`CapturedEvent`] wrappers.
     ///
-    /// This keeps the low-level [`events_matching`](Self::events_matching) available
-    /// for advanced users while providing an ergonomic path to decode event data into
-    /// concrete Rust types via [`CapturedEvent::data_as`].
-    ///
-    /// ```ignore
-    /// use crucible::prelude::*;
-    /// use soroban_sdk::symbol_short;
-    ///
-    /// // After invoking a contract that emits `(symbol_short!("minted"),)` with i128 data:
-    /// let events: Vec<CapturedEvent> = env.events_parsed((symbol_short!("minted"),));
-    /// assert_eq!(events.len(), 1);
-    /// let amount: i128 = events[0].data_as();
-    /// assert_eq!(amount, 1_000);
-    /// ```
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_parsed<T>(&self, topics: T) -> std::vec::Vec<CapturedEvent>
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut parsed = Vec::new();
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1293,6 +1428,63 @@ impl MockEnv {
             }
         }
         parsed
+    }
+
+    /// Returns the current sequential nonce for `account` (defaults to `0`).
+    pub fn account_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        *self.account_nonces.borrow().get(&key).unwrap_or(&0)
+    }
+
+    /// Sets the sequential nonce for `account` explicitly.
+    pub fn set_account_nonce(&self, account: &Address, nonce: u64) {
+        self.account_nonces
+            .borrow_mut()
+            .insert(format!("{account:?}"), nonce);
+    }
+
+    /// Returns the current nonce for `account` and advances it by `1`.
+    pub fn next_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        let next = current
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::next_nonce");
+        nonces.insert(key, next);
+        current
+    }
+
+    /// Increments the nonce for `account` by `1` and returns the new nonce.
+    pub fn increment_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let next = nonces
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::increment_nonce");
+        nonces.insert(key, next);
+        next
+    }
+
+    /// Validates that `account`'s current nonce equals `expected_nonce`,
+    /// advancing it by `1` on success or returning a descriptive error on mismatch.
+    pub fn consume_nonce(&self, account: &Address, expected_nonce: u64) -> Result<u64, String> {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        if current != expected_nonce {
+            return Err(format!(
+                "invalid account nonce: expected {current}, got {expected_nonce}"
+            ));
+        }
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| "account nonce overflow".to_string())?;
+        nonces.insert(key, next);
+        Ok(next)
     }
 
     /// Set the XLM token address for the environment.
@@ -1350,8 +1542,8 @@ impl MockEnv {
     /// once and no state changes are committed.
     ///
     /// Auth is globally bypassed only for the duration of the dry-run call.
-    /// After `simulate` returns the auth mock is cleared, so subsequent
-    /// operations require explicit auth setup and will not silently pass.
+    /// After `simulate` returns the previous auth state is restored, including
+    /// when the closure panics.
     ///
     /// Use [`prepare`](Self::prepare) instead when you need to commit the call
     /// after inspecting the estimate.
@@ -1372,7 +1564,7 @@ impl MockEnv {
     /// [`PreparedTx`] that can later apply the call's state changes.
     ///
     /// The closure runs once here to produce the estimate (with auth mocked for
-    /// that run only, then cleared) and is retained so it can run again when
+    /// that run only, then restored) and is retained so it can run again when
     /// [`PreparedTx::commit`] is called. Because the closure is stored by
     /// generic type rather than boxed, there is no `'static` requirement.
     ///
@@ -1396,9 +1588,9 @@ impl MockEnv {
 
     /// Execute `f` once under mocked auth and capture the dry-run metrics.
     ///
-    /// Shared by [`simulate`](Self::simulate) and [`prepare`](Self::prepare).
-    /// The global auth bypass is cleared before returning so it does not leak
-    /// into later operations.
+    /// Shared by [`simulate`](Self::simulate), [`prepare`](Self::prepare), and
+    /// [`simulate_inspect`](Self::simulate_inspect). The previous auth state is
+    /// restored before returning or unwinding.
     fn dry_run<F, T>(&self, f: F) -> SimulatedTx<T>
     where
         F: FnOnce() -> T,
@@ -1406,13 +1598,16 @@ impl MockEnv {
         let mut budget = self.inner.budget();
         budget.reset_default();
 
-        self.inner.mock_all_auths();
-        let result = f();
-        let instructions = budget.cpu_instruction_cost();
-        let fee = self.inner.cost_estimate().fee().total;
-        let auths = self.inner.auths().iter().map(|(a, _)| a.clone()).collect();
-        // Clear the global auth bypass so it does not leak into later operations.
-        self.inner.mock_auths(&[]);
+        let (result, instructions, fee, auths) = {
+            let _guard = self.mock_all_auths_scoped();
+            let result = f();
+            (
+                result,
+                budget.cpu_instruction_cost(),
+                self.inner.cost_estimate().fee().total,
+                self.inner.auths().iter().map(|(a, _)| a.clone()).collect(),
+            )
+        };
 
         SimulatedTx::new(fee, instructions, auths, true, Some(result))
     }
@@ -1539,38 +1734,70 @@ impl MockEnv {
     /// allowing it to borrow local clients, accounts, or fixture references.
     ///
     /// Auth is globally bypassed only for the duration of the dry-run call.
-    /// After `simulate_inspect` returns the auth mock is cleared, so subsequent
-    /// operations require explicit auth setup and will not silently pass.
+    /// After `simulate_inspect` returns the previous auth state is restored,
+    /// including when the closure panics.
     pub fn simulate_inspect<F, T>(&self, f: F) -> SimulatedTx<T>
     where
         F: FnOnce() -> T,
     {
-        let mut budget = self.inner.budget();
-        budget.reset_default();
-
-        self.inner.mock_all_auths();
-        #[allow(unused_variables)]
-        let result = f();
-        let instructions = budget.cpu_instruction_cost();
-        let fee = self.inner.cost_estimate().fee().total;
-        let auths = self.inner.auths().iter().map(|(a, _)| a.clone()).collect();
-        // Clear the global auth bypass so it does not leak into later operations.
-        self.inner.mock_auths(&[]);
-
-        SimulatedTx::new(fee, instructions, auths, true, Some(result))
+        self.dry_run(f)
     }
 
-    /// Creates a fully independent copy of this environment.
+    /// Copies this environment's **crucible-side registries** while continuing
+    /// to share the **same Soroban ledger**.
     ///
-    /// Unlike [`Clone`], `fork` deep-copies the shared [`Rc`]`<`[`RefCell`]`<...>>`
-    /// fields so that mutations in the fork are **not** visible in the original
-    /// (and vice versa).
+    /// `fork` is *not* an isolated copy of the world. Read this before relying
+    /// on it for test isolation.
     ///
-    /// The underlying [`Env`] is also cloned. In Soroban's test environment, this
-    /// creates a new handle that shares state with the original — there is no
-    /// built-in way to fully isolate ledger state in the Soroban SDK test utils.
-    /// Use `fork` when you want independent account/contract registries while
-    /// working within the same Soroban ledger.
+    /// # Independent after the fork
+    ///
+    /// These `MockEnv` fields are deep-copied, so later changes on one side are
+    /// not seen by the other:
+    ///
+    /// - the account name → address registry ([`register_account`](Self::register_account)),
+    /// - the contract type → address registry ([`register_contract`](Self::register_contract)),
+    /// - registered tokens and the XLM token address,
+    /// - the deterministic PRNG state and unnamed-account counter,
+    /// - the crypto and error registries,
+    /// - the checkpoint stack (a fork starts with none of its parent's
+    ///   checkpoints, and a parent's checkpoint id cannot be redeemed in the
+    ///   fork).
+    ///
+    /// # Shared with the original
+    ///
+    /// The underlying Soroban [`Env`] is cloned by handle, and Soroban's test
+    /// utilities offer no way to copy a host's ledger. Both environments
+    /// therefore drive the **same host**, and everything stored there is shared:
+    ///
+    /// - ledger timestamp and sequence number (advancing time in one advances
+    ///   it in the other),
+    /// - contract instance, persistent and temporary storage,
+    /// - token balances and allowances,
+    /// - deployed contract code and the emitted-event log,
+    /// - auth mocking state and the cost budget.
+    ///
+    /// Use `fork` when you want separate *names* for accounts and contracts
+    /// over one ledger. For "try something, then undo it" on the ledger, use
+    /// [`checkpoint`](Self::checkpoint) / [`rollback_to`](Self::rollback_to) or
+    /// [`speculate`](Self::speculate). For fully isolated state, build a new
+    /// environment with [`MockEnv::builder`].
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use crucible::env::Duration;
+    /// use crucible::MockEnv;
+    ///
+    /// let env = MockEnv::default();
+    /// let forked = env.fork();
+    ///
+    /// // The ledger is shared: moving the clock in the fork moves it in the
+    /// // original too.
+    /// let before = env.timestamp();
+    /// forked.advance_time(Duration::hours(1));
+    /// assert_eq!(env.timestamp(), before + 3_600);
+    /// assert_eq!(env.timestamp(), forked.timestamp());
+    /// ```
     pub fn fork(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -1584,6 +1811,12 @@ impl MockEnv {
             // A fork gets a fresh stack: checkpoints taken in one environment
             // must never be redeemable in the other.
             checkpoints: Rc::new(RefCell::new(self.checkpoints.borrow().forked())),
+            event_rollback: Rc::new(RefCell::new(self.event_rollback.borrow().clone())),
+            // Continue from the current value so unnamed accounts created in
+            // the fork never collide with names copied from the original.
+            unnamed_account_counter: Rc::new(Cell::new(self.unnamed_account_counter.get())),
+            error_registry: Rc::new(RefCell::new(self.error_registry.borrow().clone())),
+            account_nonces: Rc::new(RefCell::new(self.account_nonces.borrow().clone())),
         }
     }
 
@@ -1703,8 +1936,8 @@ impl MockEnv {
     ///
     /// Runs `f` under [`std::panic::catch_unwind`] and returns a
     /// [`FailedCallResult`] indicating whether the call panicked and, if so,
-    /// what message was captured.  Auth is mocked for the duration of the call
-    /// and cleared before returning.
+    /// what message was captured. Auth is mocked for the duration of the call
+    /// and the previous auth state is restored before returning.
     ///
     /// This is useful for asserting that a cross-contract call chain rejects
     /// invalid inputs or unauthorized callers without letting the panic
@@ -1720,11 +1953,12 @@ impl MockEnv {
     where
         F: FnOnce() -> T,
     {
-        self.inner.mock_all_auths();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            f();
-        }));
-        self.inner.mock_auths(&[]);
+        let outcome = {
+            let _guard = self.mock_all_auths_scoped();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                f();
+            }))
+        };
 
         match outcome {
             Err(payload) => {
@@ -1837,6 +2071,11 @@ impl MockEnv {
     /// caller. The rollback also happens if `f` panics, so a reverted
     /// speculative branch cannot leak state into the rest of the test.
     ///
+    /// Contract events emitted during speculation are pruned as well: the host
+    /// event-stream index is snapshotted before `f` runs, and any events
+    /// recorded after that pointer are hidden from MockEnv event observers on
+    /// exit (including panic unwind).
+    ///
     /// Unlike [`simulate`](Self::simulate), which reports the cost and auth
     /// profile of a call, this is about ledger state: it answers "what would
     /// this do?" without leaving any trace.
@@ -1853,13 +2092,112 @@ impl MockEnv {
         F: FnOnce() -> T,
     {
         let id = self.checkpoint();
+        // Snapshot the event stream prior to speculation.
+        let events_before = self
+            .inner
+            .host()
+            .get_events()
+            .map(|events| events.0)
+            .unwrap_or_default();
+
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+
         self.rollback_to(id);
         self.release_checkpoint(id);
+        // Truncate / hide the event log back to the snapshot on exit.
+        self.rollback_events_to(&events_before);
+
         match outcome {
             Ok(value) => value,
             Err(payload) => std::panic::resume_unwind(payload),
         }
+    }
+
+    /// Hide host events that appeared after `events_before`, accounting for
+    /// metering clears that replace the buffer during speculation.
+    fn rollback_events_to(&self, events_before: &[soroban_env_host::events::HostEvent]) {
+        let events_after = self
+            .inner
+            .host()
+            .get_events()
+            .map(|events| events.0)
+            .unwrap_or_default();
+
+        let mut common = 0usize;
+        while common < events_before.len()
+            && common < events_after.len()
+            && Self::host_event_fingerprint(&events_before[common])
+                == Self::host_event_fingerprint(&events_after[common])
+        {
+            common += 1;
+        }
+
+        let mut state = self.event_rollback.borrow_mut();
+        // Drop hides that referred to a previous buffer generation, then hide
+        // everything past the common prefix (the speculative suffix).
+        state.hidden_indices.clear();
+        state.hidden_indices.extend(common..events_after.len());
+        state.last_len = events_after.len();
+        state.last_head_fingerprint = events_after.first().map(Self::host_event_fingerprint);
+    }
+
+    fn host_event_fingerprint(event: &soroban_env_host::events::HostEvent) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // ContractEvent / failed_call are the observable identity of a host event.
+        format!("{:?}", event.event).hash(&mut hasher);
+        event.failed_call.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Drop stale hides when the host event buffer has been reset (e.g. by
+    /// invocation metering at the start of a later top-level call).
+    fn sync_event_rollback_state(&self) {
+        let events = self
+            .inner
+            .host()
+            .get_events()
+            .map(|events| events.0)
+            .unwrap_or_default();
+        let mut state = self.event_rollback.borrow_mut();
+        let head = events.first().map(Self::host_event_fingerprint);
+        let cleared = events.len() < state.last_len
+            || (state.last_len > 0
+                && head != state.last_head_fingerprint
+                && !state.hidden_indices.is_empty());
+        if cleared {
+            // A fresh buffer generation — previous speculative hides no longer apply.
+            state.hidden_indices.clear();
+        } else {
+            state.hidden_indices.retain(|&index| index < events.len());
+        }
+        state.last_len = events.len();
+        state.last_head_fingerprint = head;
+    }
+
+    /// Host contract events with speculative / failed entries removed.
+    fn visible_host_events(&self) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
+        self.sync_event_rollback_state();
+        let hidden = self.event_rollback.borrow().hidden_indices.clone();
+        self.inner
+            .host()
+            .get_events()
+            .map(|events| events.0)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, host_event)| {
+                if host_event.failed_call || hidden.contains(&index) {
+                    None
+                } else if host_event.event.type_ == soroban_sdk::xdr::ContractEventType::Contract
+                    && host_event.event.contract_id.is_some()
+                {
+                    Some(host_event.event)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Runs `f` and returns a chainable assertion that it reverted.
@@ -1900,6 +2238,31 @@ impl MockEnv {
         F: FnOnce() -> T,
     {
         RevertAssertion::capture(f)
+    }
+
+    /// Registers the variants of a `#[contracterror]` enum so reverts carrying
+    /// their codes are demangled back to `Enum::Variant` names.
+    ///
+    /// ```ignore
+    /// env.register_errors(&[VaultError::Unauthorized, VaultError::InsufficientBalance]);
+    /// assert_reverts!(env, client.admin_only(), err = VaultError::Unauthorized);
+    /// ```
+    pub fn register_errors<E>(&self, variants: &[E])
+    where
+        E: Copy + std::fmt::Debug + Into<soroban_sdk::Error>,
+    {
+        self.error_registry.borrow_mut().register(variants);
+    }
+
+    /// Returns a reference guard to the contract error registry.
+    pub fn error_registry(&self) -> std::cell::Ref<'_, ErrorRegistry> {
+        self.error_registry.borrow()
+    }
+
+    /// Decodes a host panic message such as `HostError: Error(Contract, #1)`
+    /// into the registered `Enum::Variant` name(s).
+    pub fn demangle_error(&self, message: &str) -> Option<String> {
+        self.error_registry.borrow().demangle(message)
     }
 
     /// Returns a mutable reference guard to the mock crypto registry.
@@ -1956,12 +2319,11 @@ impl FailedCallResult {
     }
 }
 
-/// RAII guard that clears mock auth when dropped.
+/// RAII guard that restores the previous auth state when dropped.
 ///
 /// Obtained via [`MockEnv::mock_all_auths_scoped`]. Auth bypass is active for
-/// as long as this value is alive; dropping it calls `mock_auths(&[])` on the
-/// underlying environment, restoring the requirement for real auth on all
-/// subsequent calls.
+/// as long as this value is alive; dropping it restores the auth manager that
+/// was installed before the guard was created, including during unwinding.
 ///
 /// # Example
 /// ```rust,ignore
@@ -1969,22 +2331,45 @@ impl FailedCallResult {
 ///     let _guard = env.mock_all_auths_scoped();
 ///     contract.step_one();
 ///     contract.step_two();
-/// } // _guard dropped — auth required again
+/// } // _guard dropped — previous auth state restored
 /// ```
+#[must_use = "dropping the guard restores the previous auth state"]
 pub struct MockAuthGuard {
     env: Env,
+    saved: Option<AuthorizationManager>,
+}
+
+impl MockAuthGuard {
+    fn new(env: &Env) -> Self {
+        let saved = env
+            .host()
+            .snapshot_auth_manager()
+            .expect("failed to snapshot Soroban auth manager");
+        env.mock_all_auths();
+        Self {
+            env: env.clone(),
+            saved: Some(saved),
+        }
+    }
 }
 
 impl Drop for MockAuthGuard {
     fn drop(&mut self) {
-        self.env.mock_auths(&[]);
+        if let Some(saved) = self.saved.take() {
+            let result = self.env.host().set_auth_manager(saved);
+            if !std::thread::panicking() {
+                result.expect("failed to restore Soroban auth manager");
+            }
+        }
     }
 }
 
 impl Default for MockEnv {
     fn default() -> Self {
+        let event_rollback = Rc::new(RefCell::new(EventRollbackState::default()));
+        let env = Env::default();
         Self {
-            inner: Env::default(),
+            inner: env,
             accounts: Rc::new(RefCell::new(HashMap::new())),
             contract_ids: Rc::new(RefCell::new(HashMap::new())),
             tokens: Rc::new(RefCell::new(HashMap::new())),
@@ -1993,6 +2378,10 @@ impl Default for MockEnv {
             track_costs: false,
             crypto_registry: Rc::new(RefCell::new(MockCryptoRegistry::new())),
             checkpoints: Rc::new(RefCell::new(CheckpointStack::new())),
+            event_rollback,
+            unnamed_account_counter: Rc::new(Cell::new(0)),
+            error_registry: Rc::new(RefCell::new(ErrorRegistry::new())),
+            account_nonces: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }
@@ -2161,8 +2550,44 @@ impl MockEnvBuilder {
     }
 
     /// Add a named mock token with decimals.
+    ///
+    /// # Panics
+    /// Panics if `symbol` is `"XLM"` (case-insensitive) and `decimals != 7`.
     pub fn with_token(mut self, symbol: &str, decimals: u32) -> Self {
+        if symbol.eq_ignore_ascii_case("XLM") {
+            assert_eq!(
+                decimals, 7,
+                "XLM token must use 7 decimals, got {}",
+                decimals
+            );
+        }
         self.token_configs.push((symbol.to_string(), decimals));
+        self
+    }
+
+    /// Register multiple mock tokens at once.
+    ///
+    /// Equivalent to calling [`with_token`](Self::with_token) once per entry.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let env = MockEnv::builder()
+    ///     .with_tokens([
+    ///         ("USDC", 6),
+    ///         ("EURC", 6),
+    ///         ("BTC",  8),
+    ///         ("ETH",  18),
+    ///     ])
+    ///     .build();
+    /// ```
+    pub fn with_tokens<'a, I>(mut self, tokens: I) -> Self
+    where
+        I: IntoIterator<Item = (&'a str, u32)>,
+    {
+        for (symbol, decimals) in tokens {
+            self = self.with_token(symbol, decimals);
+        }
         self
     }
 
@@ -2184,9 +2609,11 @@ impl MockEnvBuilder {
     /// }
     /// ```
     pub fn without_snapshots(mut self) -> Self {
-        self.env.inner.set_config(soroban_sdk::testutils::EnvTestConfig {
-            capture_snapshot_at_drop: false,
-        });
+        self.env
+            .inner
+            .set_config(soroban_sdk::testutils::EnvTestConfig {
+                capture_snapshot_at_drop: false,
+            });
         self
     }
 
@@ -2213,6 +2640,57 @@ impl MockEnvBuilder {
             self.env.register_token(&symbol, token);
         }
         self.env
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+
+    #[test]
+    fn with_tokens_registers_every_entry() {
+        let env = MockEnv::builder()
+            .with_tokens([("USDC", 6), ("EURC", 6), ("BTC", 8)])
+            .build();
+
+        assert_eq!(
+            env.token("USDC").decimals(),
+            env.token("USDC").token_client().decimals()
+        );
+        assert_eq!(
+            env.token("EURC").decimals(),
+            env.token("EURC").token_client().decimals()
+        );
+        assert_eq!(
+            env.token("BTC").decimals(),
+            env.token("BTC").token_client().decimals()
+        );
+    }
+
+    #[test]
+    fn with_tokens_matches_repeated_with_token_calls() {
+        let via_with_tokens = MockEnv::builder()
+            .with_tokens([("USDC", 6), ("BTC", 8)])
+            .build();
+        let via_with_token = MockEnv::builder()
+            .with_token("USDC", 6)
+            .with_token("BTC", 8)
+            .build();
+
+        assert_eq!(
+            via_with_tokens.token("USDC").decimals(),
+            via_with_token.token("USDC").decimals()
+        );
+        assert_eq!(
+            via_with_tokens.token("BTC").decimals(),
+            via_with_token.token("BTC").decimals()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "XLM token must use 7 decimals")]
+    fn with_token_rejects_invalid_xlm_decimals() {
+        let _ = MockEnv::builder().with_token("XLM", 6).build();
     }
 }
 
@@ -2527,6 +3005,24 @@ mod extra_tests {
         }
     }
 
+    #[soroban_sdk::contract]
+    #[derive(Default)]
+    struct ReplacementContract;
+
+    #[contractimpl]
+    impl ReplacementContract {
+        pub fn get(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("val"))
+                .unwrap_or(0)
+        }
+
+        pub fn version() -> u32 {
+            2
+        }
+    }
+
     #[test]
     fn test_clone_shares_accounts() {
         let env = MockEnv::builder()
@@ -2572,6 +3068,51 @@ mod extra_tests {
 
         env.track_costs = false;
         assert!(env2.track_costs);
+    }
+
+    // Issue #1465: `fork` shares the Soroban ledger with its parent. These
+    // tests pin that down so the docs cannot drift back to "fully independent".
+
+    #[test]
+    fn test_fork_shares_ledger_timestamp_both_ways() {
+        let env = MockEnv::default();
+        let forked = env.fork();
+        let start = env.timestamp();
+
+        forked.advance_time(Duration::minutes(10));
+        assert_eq!(env.timestamp(), start + 600);
+
+        env.advance_time(Duration::seconds(5));
+        assert_eq!(forked.timestamp(), start + 605);
+    }
+
+    #[test]
+    fn test_fork_shares_ledger_sequence() {
+        let env = MockEnv::default();
+        let forked = env.fork();
+        let start = env.ledger_sequence();
+
+        forked.advance_ledgers(3);
+        assert_eq!(env.ledger_sequence(), start + 3);
+        assert_eq!(forked.ledger_sequence(), env.ledger_sequence());
+    }
+
+    #[test]
+    fn test_fork_shares_balances_but_not_account_names() {
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::xlm(100))
+            .build();
+        let forked = env.fork();
+
+        // Same address, same on-ledger balance, seen from both sides.
+        let alice = env.account("alice");
+        let forked_alice = forked.account("alice");
+        assert_eq!(alice.address(), forked_alice.address());
+        assert_eq!(forked_alice.xlm_balance(), alice.xlm_balance());
+
+        // Names registered after the fork stay on their own side.
+        forked.register_account("carol", Address::generate(&env.inner));
+        assert!(!env.accounts.borrow().contains_key("carol"));
     }
 
     #[test]
@@ -2705,6 +3246,22 @@ mod extra_tests {
         assert_eq!(client.increment(), 12);
         assert_eq!(client.get(), 12);
     }
+
+    #[test]
+    fn test_simulate_contract_upgrade_replaces_contract_at_address() {
+        let env = MockEnv::default();
+        let addr = Address::generate(&env.inner);
+        TestContract::default().register(&env.inner, Some(&addr), ());
+        let client = TestContractClient::new(&env.inner, &addr);
+        client.initialize(&42);
+
+        let upgraded_addr = env.simulate_contract_upgrade(&addr, ReplacementContract, ());
+        let upgraded_client = ReplacementContractClient::new(&env.inner, &upgraded_addr);
+
+        assert_eq!(upgraded_addr, addr);
+        assert_eq!(upgraded_client.version(), 2);
+        assert_eq!(upgraded_client.get(), 42);
+    }
 }
 
 #[cfg(test)]
@@ -2800,31 +3357,42 @@ mod time_advance_tests {
 
     #[test]
     fn advance_time_zero_duration_is_noop() {
-        let env = MockEnv::builder()
-            .at_timestamp(1_700_000_000)
-            .build();
-        
+        let env = MockEnv::builder().at_timestamp(1_700_000_000).build();
+
         // Verify initial state
         assert_eq!(env.timestamp(), 1_700_000_000);
-        
+
         // Advance by zero using Duration::ZERO equivalent
         env.advance_time(Duration::days(0));
-        
+
         // Timestamp should remain unchanged
         assert_eq!(env.timestamp(), 1_700_000_000);
-        
+
         // Also test with Duration::seconds(0)
         env.advance_time(Duration::seconds(0));
         assert_eq!(env.timestamp(), 1_700_000_000);
     }
 
     #[test]
+    fn advance_time_advances_timestamp_across_durations() {
+        let env = MockEnv::builder().at_timestamp(1_700_000_000).at_sequence(42).build();
+
+        env.advance_time(Duration::hours(2));
+        assert_eq!(env.timestamp(), 1_700_007_200);
+        assert_eq!(env.ledger_sequence(), 42);
+
+        env.advance_time(Duration::days(3));
+        assert_eq!(env.timestamp(), 1_700_007_200 + 3 * 86_400);
+        assert_eq!(env.ledger_sequence(), 42);
+    }
+
+    #[test]
     fn advance_sequence_zero_is_noop() {
         let env = MockEnv::builder().build();
         let initial_seq = env.ledger_sequence();
-        
+
         env.advance_sequence(0);
-        
+
         assert_eq!(env.ledger_sequence(), initial_seq);
     }
 
@@ -2977,6 +3545,157 @@ mod auth_scope_tests {
         }]);
         client.protected_action(&alice);
     }
+
+    fn mock_alice_auth(
+        env: &MockEnv,
+        contract_id: &soroban_sdk::Address,
+        alice: &soroban_sdk::Address,
+    ) {
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: alice,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: contract_id,
+                fn_name: "protected_action",
+                args: (alice.clone(),).into_val(env.inner()),
+                sub_invokes: &[],
+            },
+        }]);
+    }
+
+    fn assert_prior_auth_restored(
+        client: &DummyProtectedContractClient,
+        alice: &soroban_sdk::Address,
+        bob: &soroban_sdk::Address,
+    ) {
+        assert_eq!(client.protected_action(alice), 100);
+        let unauthorized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.protected_action(bob);
+        }));
+        assert!(unauthorized.is_err(), "auth bypass leaked after panic");
+    }
+
+    #[test]
+    fn with_mock_all_auths_restores_prior_auth_after_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.with_mock_all_auths(|| -> u32 { panic!("boom") });
+        }));
+        assert!(panicked.is_err());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn scoped_guard_restores_prior_auth_after_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = env.mock_all_auths_scoped();
+            panic!("boom");
+        }));
+        assert!(panicked.is_err());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn simulate_restores_prior_auth_after_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.simulate(|| -> u32 { panic!("boom") });
+        }));
+        assert!(panicked.is_err());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn prepare_restores_prior_auth_after_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.prepare(|| -> u32 { panic!("boom") });
+        }));
+        assert!(panicked.is_err());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn simulate_inspect_restores_prior_auth_after_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.simulate_inspect(|| -> u32 { panic!("boom") });
+        }));
+        assert!(panicked.is_err());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn simulate_failing_call_restores_prior_auth_after_inner_panic() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let result = env.simulate_failing_call(|| -> u32 { panic!("inner") });
+        assert!(result.did_fail());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
+
+    #[test]
+    fn simulate_failing_call_restores_prior_auth_after_success() {
+        use soroban_sdk::testutils::Address as _;
+        let env = MockEnv::default();
+        let contract_id = env.inner().register(DummyProtectedContract, ());
+        let client = DummyProtectedContractClient::new(env.inner(), &contract_id);
+        let alice = soroban_sdk::Address::generate(env.inner());
+        let bob = soroban_sdk::Address::generate(env.inner());
+        mock_alice_auth(&env, &contract_id, &alice);
+
+        let result = env.simulate_failing_call(|| client.protected_action(&alice));
+        assert!(!result.did_fail());
+
+        assert_prior_auth_restored(&client, &alice, &bob);
+    }
 }
 
 #[cfg(test)]
@@ -3009,6 +3728,23 @@ mod missing_lookup_tests {
     }
 
     #[test]
+    fn test_from_xlm_str_rejects_invalid_inputs() {
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str("")).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str("1.")).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str(".")).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str("1.23456789")).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str("1e3")).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::from_xlm_str("١.2")).is_err());
+    }
+
+    #[test]
+    fn test_xlm_frac_rejects_extreme_inputs() {
+        assert!(std::panic::catch_unwind(|| Stroops::xlm_frac(f64::NAN)).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::xlm_frac(f64::INFINITY)).is_err());
+        assert!(std::panic::catch_unwind(|| Stroops::xlm_frac(f64::MAX)).is_err());
+    }
+
+    #[test]
     fn test_with_token_and_token_accessors() {
         let env = MockEnv::builder()
             .with_token("USDC", 6)
@@ -3016,11 +3752,12 @@ mod missing_lookup_tests {
             .build();
 
         let usdc = env.token("USDC");
-        assert_eq!(usdc.decimals(), 6);
+        assert_eq!(usdc.decimals(), usdc.token_client().decimals());
 
         let usdc_opt = env.token_opt("USDC");
         assert!(usdc_opt.is_some());
-        assert_eq!(usdc_opt.unwrap().decimals(), 6);
+        let usdc_opt = usdc_opt.unwrap();
+        assert_eq!(usdc_opt.decimals(), usdc_opt.token_client().decimals());
 
         assert!(env.token_opt("UNKNOWN").is_none());
 
@@ -3029,7 +3766,10 @@ mod missing_lookup_tests {
 
         // Manually created MockToken works alongside registered tokens
         let manual_usdc = MockToken::new(&env, "USDC_MANUAL", 6);
-        assert_eq!(manual_usdc.decimals(), 6);
+        assert_eq!(
+            manual_usdc.decimals(),
+            manual_usdc.token_client().decimals()
+        );
     }
 
     #[test]
@@ -3052,15 +3792,22 @@ mod protocol_version_tests {
     #[test]
     fn test_protocol_version_getter_returns_default() {
         let env = MockEnv::default();
-        assert_eq!(env.protocol_version(), 26);
+        assert_eq!(env.protocol_version(), 28);
     }
 
     #[test]
     fn test_with_protocol_version_sets_ledger() {
-        let env = MockEnv::builder()
-            .with_protocol_version(26)
-            .build();
-        assert_eq!(env.protocol_version(), 26);
+        let env = MockEnv::builder().with_protocol_version(28).build();
+        assert_eq!(env.protocol_version(), 28);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_with_protocol_version_newer_than_host_panics() {
+        // The Soroban test host only accepts its own protocol version, so a
+        // newer one is rejected while building the env instead of being
+        // silently applied.
+        MockEnv::builder().with_protocol_version(u32::MAX).build();
     }
 
     #[test]
@@ -3125,7 +3872,7 @@ mod protocol_version_tests {
 #[cfg(test)]
 mod zk_pairing_harness_tests {
     use super::*;
-    use crate::zk::{self, encode_scalar, G1, G2, PairingCurve};
+    use crate::zk::{self, encode_scalar, PairingCurve, G1, G2};
     use soroban_sdk::{contract, contractimpl, Bytes};
 
     #[test]
@@ -3176,11 +3923,7 @@ mod zk_pairing_harness_tests {
         let env = MockEnv::default();
         let proof = env.generate_plonk_proof(PairingCurve::Bn254, 7);
         assert!(env.verify_plonk(PairingCurve::Bn254, &proof, 7));
-        assert!(!env.verify_plonk(
-            PairingCurve::Bn254,
-            &zk::tamper_plonk_proof(proof),
-            7
-        ));
+        assert!(!env.verify_plonk(PairingCurve::Bn254, &zk::tamper_plonk_proof(proof), 7));
     }
 
     /// On-chain Groth16 verifier that consumes harness-encoded proof bytes

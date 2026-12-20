@@ -1,4 +1,4 @@
-import { useState, Suspense, lazy } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { EventListenerDashboard } from './components/EventListenerDashboard';
@@ -9,15 +9,31 @@ import { ContractAbiExplorer } from './components/ContractAbiExplorer';
 import { DeveloperOnboardingTutorial } from './components/DeveloperOnboardingTutorial';
 import { WalletConnector } from './components/WalletConnector';
 import { DependencyGraphVisualizer } from './components/DependencyGraphVisualizer';
+import { AbiFormGenerator } from './components/AbiFormGenerator';
+import { ContractFlowchartVisualizer } from './components/ContractFlowchartVisualizer';
+import { TransactionTimeTravelDebugger } from './components/TransactionTimeTravelDebugger';
+import { ContractDocumentationViewer } from './components/ContractDocumentationViewer';
+import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
+import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
 import './App.css';
 
-type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet';
+type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin';
+
+function readPortalUser(): PortalUser | null {
+  try {
+    const stored = localStorage.getItem('crucible.user');
+    return stored ? JSON.parse(stored) as PortalUser : null;
+  } catch {
+    return null;
+  }
+}
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>('tutorial');
+  const [portalUser] = useState<PortalUser | null>(readPortalUser);
 
   // Compiler state
   const [compileProjName, setCompileProjName] = useState('my-soroban-contract');
@@ -114,6 +130,7 @@ function App() {
           <h1>{t('app.title', 'Crucible')} Developer Portal</h1>
           <div className="header-badge">Soroban Toolchain</div>
           <LanguageSwitcher />
+          <ThemeToggle />
         </div>
         <nav className="header-tabs" aria-label="Dashboard views">
           <button
@@ -206,11 +223,28 @@ function App() {
             <Wallet size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
             Wallet
           </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'docs' ? 'active' : ''}`}
+            onClick={() => setActiveTab('docs')}
+            data-testid="tab-docs"
+          >
+            <BookOpen size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+            Docs
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'admin' ? 'active' : ''}`}
+            onClick={() => setActiveTab('admin')}
+            data-testid="tab-admin"
+          >
+            <ShieldAlert size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+            Admin
+          </button>
         </nav>
       </header>
       
       <main className="app-main">
-        {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'simulator' && <TransactionSimulator />}
@@ -372,6 +406,15 @@ function App() {
         )}
 
         {activeTab === 'graph' && <DependencyGraphVisualizer />}
+        {activeTab === 'docs' && <ContractDocumentationViewer />}
+        {activeTab === 'admin' && (
+          <AdminRouteGuard user={portalUser}>
+            <section className="container-panel" data-testid="admin-dashboard">
+              <h2>Admin dashboard</h2>
+              <p>Manage privileged Crucible portal settings.</p>
+            </section>
+          </AdminRouteGuard>
+        )}
       </main>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={paletteCommands} />

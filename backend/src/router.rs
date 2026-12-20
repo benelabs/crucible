@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::{
     middleware,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use redis::Client as RedisClient;
@@ -23,12 +23,17 @@ use utoipa_swagger_ui::SwaggerUi;
 use crate::{
     api::handlers::{
         admin, alerts, contracts as contract_handlers, coverage, dashboard,
-        dashboard::get_dashboard, errors, profiling, sandbox, stellar, ws::ws_dashboard_handler,
+        dashboard::get_dashboard, deploy_health, errors, profiling, sandbox, stellar,
+        ws::ws_dashboard_handler,
     },
     api::middleware::{
+        auth::{require_admin_auth, AdminAuthState},
         content_type::require_json_content_type,
         idempotency::idempotency_middleware,
         logging::logging_middleware,
+        openapi_validator::{
+            openapi_response_validation_middleware, OpenApiResponseValidator, OpenApiValidationMode,
+        },
         request_id::request_id_middleware,
     },
     app_state::ApplicationStates,
@@ -47,6 +52,7 @@ use crate::{
         alerts::ingest_alert,
         dashboard::get_dashboard_metrics,
         dashboard::get_contract_stats,
+        dashboard::get_batch_contract_stats,
         audit::list_audit_reports,
         audit::get_audit_report,
     ),
@@ -57,8 +63,11 @@ use crate::{
         alerts::AlertIngestResponse,
         dashboard::DashboardMetrics,
         dashboard::ContractStats,
+        dashboard::BatchContractStatsRequest,
+        dashboard::BatchContractStatsResponse,
         audit::AuditEventRecord,
         audit::AuditEventRequest,
+        crate::api::errors::ErrorResponse,
     )),
     tags(
         (name = "profiling", description = "Performance and health monitoring endpoints"),
@@ -91,10 +100,25 @@ pub fn build_router(
         audit: audit_service,
     } = states;
 
-    let dlq_coordinator = Arc::new(crate::workers::retry::DlqCoordinator::new(Arc::new(redis_client.clone())));
+    let admin_auth_state = Arc::new(
+        AdminAuthState::from_env()
+            .with_redis(redis_client.clone())
+            .with_db(db_pool.clone()),
+    );
+
+    let dlq_coordinator = Arc::new(crate::workers::retry::DlqCoordinator::new(Arc::new(
+        redis_client.clone(),
+    )));
+    stellar::init_faucet_pool_with_redis(redis_client.clone());
+    let deploy_health_state = Arc::new(deploy_health::DeployHealthState::new(
+        db_pool.clone(),
+        redis_client.clone(),
+    ));
 
     let contracts_router = Router::new()
         .route("/compile", post(contract_handlers::compile_contract))
+        .route("/verify-bytecode", post(contract_handlers::verify_bytecode))
+        .route("/bytecode/verify", post(contract_handlers::verify_bytecode))
         .route(
             "/analyze-dependencies",
             post(contract_handlers::analyze_dependencies),
@@ -114,10 +138,32 @@ pub fn build_router(
         .route("/templates", get(contract_handlers::get_templates))
         .with_state(profiling_state.clone());
 
+    let openapi_validator = Arc::new(OpenApiResponseValidator::from_openapi(
+        &ApiDoc::openapi(),
+        OpenApiValidationMode::from_env(),
+    ));
+
     let admin_router = Router::new()
         .route("/system-stats", get(admin::get_system_stats))
         .route("/maintenance", post(admin::set_maintenance_mode))
         .route("/logs", get(admin::get_admin_logs))
+        .route("/users/suspend", post(admin::suspend_user))
+        .route("/roles/revoke", post(admin::revoke_user_role))
+        .route(
+            "/users/{id}/role",
+            put(admin::update_user_role)
+                .post(admin::update_user_role)
+                .get(admin::get_user_role),
+        )
+        .route("/roles/elevate", post(admin::elevate_user_role))
+        .route(
+            "/audit/role-elevations",
+            get(admin::get_role_elevation_audit_logs),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            admin_auth_state.clone(),
+            require_admin_auth,
+        ))
         .with_state(profiling_state.clone());
 
     let cors = build_cors_layer(config);
@@ -127,7 +173,10 @@ pub fn build_router(
         .route("/metrics", get(profiling::get_prometheus_metrics))
         .route("/.well-known/stellar.toml", get(stellar::get_stellar_toml))
         .route("/api/stellar/faucet", post(stellar::fund_testnet_account))
-        .route("/api/stellar/faucet/status", get(stellar::get_faucet_status))
+        .route(
+            "/api/stellar/faucet/status",
+            get(stellar::get_faucet_status),
+        )
         .route("/api/v1/faucet", post(stellar::fund_testnet_account))
         .route("/api/v1/faucet/status", get(stellar::get_faucet_status))
         .merge(
@@ -142,6 +191,10 @@ pub fn build_router(
             Router::new()
                 .route("/api/config", get(handle_get_config))
                 .route("/api/config/reload", post(handle_reload))
+                .route_layer(middleware::from_fn_with_state(
+                    admin_auth_state,
+                    require_admin_auth,
+                ))
                 .with_state(config_manager),
         )
         .nest(
@@ -149,49 +202,38 @@ pub fn build_router(
             Router::new()
                 .route(
                     "/metrics",
-                    get(|state: axum::extract::State<std::sync::Arc<crate::api::handlers::profiling::AppState>>| async move {
-                        profiling::get_metrics(state).await
-                    }),
+                    get(
+                        |state: axum::extract::State<
+                            std::sync::Arc<crate::api::handlers::profiling::AppState>,
+                        >| async move { profiling::get_metrics(state).await },
+                    ),
                 )
                 .route(
                     "/health",
-                    get(|state: axum::extract::State<std::sync::Arc<crate::api::handlers::profiling::AppState>>| async move {
-                        profiling::get_health(state).await
-                    }),
+                    get(
+                        |state: axum::extract::State<
+                            std::sync::Arc<crate::api::handlers::profiling::AppState>,
+                        >| async move { profiling::get_health(state).await },
+                    ),
                 )
                 .route("/prometheus", get(profiling::get_prometheus_metrics))
                 .route(
                     "/status",
-                    get(|state: axum::extract::State<std::sync::Arc<crate::api::handlers::profiling::AppState>>| async move {
-                        profiling::get_system_status(state).await
-                    }),
+                    get(
+                        |state: axum::extract::State<
+                            std::sync::Arc<crate::api::handlers::profiling::AppState>,
+                        >| async move {
+                            profiling::get_system_status(state).await
+                        },
+                    ),
                 )
                 .route(
                     "/profile",
-                    post(|state: axum::extract::State<std::sync::Arc<crate::api::handlers::profiling::AppState>>| async move {
-                        profiling::trigger_profile_collection(
-                            state,
-                            crate::api::contracts::ValidatedJson(crate::api::contracts::ProfileTriggerRequest {
-                                label: String::new(),
-                                duration_secs: 0,
-                                sample_rate_hz: 100,
-                            }),
-                        )
-                        .await
-                    }),
+                    post(profiling::trigger_profile_collection),
                 )
                 .route(
                     "/contracts/benchmark",
-                    post(|state: axum::extract::State<std::sync::Arc<crate::api::handlers::profiling::AppState>>| async move {
-                        let payload = crate::services::contract_benchmark::ContractBenchmarkRequest {
-                            contract_id: "demo".to_string(),
-                            benchmark_name: "smoke".to_string(),
-                            samples: vec![],
-                            baseline: None,
-                            thresholds: None,
-                        };
-                        profiling::run_contract_benchmark(state, axum::Json(payload)).await
-                    }),
+                    post(profiling::run_contract_benchmark),
                 )
                 .with_state(profiling_state.clone()),
         )
@@ -199,10 +241,21 @@ pub fn build_router(
         .route("/api/profile", post(profiling::trigger_profile_collection))
         .route(
             "/api/alerts/ingest",
-            post(alerts::ingest_alert).route_layer(middleware::from_fn_with_state(
-                profiling_state.clone(),
-                idempotency_middleware,
-            )),
+            post(alerts::ingest_alert)
+                .route_layer(middleware::from_fn_with_state(
+                    profiling_state.clone(),
+                    idempotency_middleware,
+                ))
+                .route_layer(middleware::from_fn(alerts::alert_auth_middleware)),
+        )
+        .route(
+            "/api/v1/alerts/ingest",
+            post(alerts::ingest_alert)
+                .route_layer(middleware::from_fn_with_state(
+                    profiling_state.clone(),
+                    idempotency_middleware,
+                ))
+                .route_layer(middleware::from_fn(alerts::alert_auth_middleware)),
         )
         .with_state(profiling_state.clone())
         .nest(
@@ -211,8 +264,17 @@ pub fn build_router(
                 .route("/", get(get_dashboard))
                 .route("/metrics", get(dashboard::get_dashboard_metrics))
                 .route(
-                    "/contracts/:contract_id/stats",
+                    "/contracts/{contract_id}/stats",
                     get(dashboard::get_contract_stats),
+                )
+                .route(
+                    "/contracts/stats/batch",
+                    post(dashboard::get_batch_contract_stats),
+                )
+                .route(
+                    "/contracts/stats",
+                    get(dashboard::get_batch_contract_stats_query)
+                        .post(dashboard::get_batch_contract_stats),
                 )
                 .with_state(dashboard_state.clone()),
         )
@@ -230,8 +292,38 @@ pub fn build_router(
             "/api/v1/coverage",
             Router::new()
                 .route("/", post(coverage::submit_coverage))
-                .route("/:project", get(coverage::get_latest_coverage))
+                .route("/lcov", post(coverage::submit_lcov_coverage))
+                .route(
+                    "/{contract_id}/history",
+                    get(coverage::get_coverage_progression),
+                )
+                .route(
+                    "/progression/{contract_id}",
+                    get(coverage::get_coverage_progression),
+                )
+                .route("/{project}", get(coverage::get_latest_coverage))
                 .with_state(coverage_state),
+        )
+        .nest(
+            "/api/v1/health",
+            Router::new()
+                .route("/deploy", get(deploy_health::get_deploy_health))
+                .with_state(deploy_health_state.clone()),
+        )
+        .nest(
+            "/api/v1/deployments",
+            Router::new()
+                .route("/", post(deploy_health::create_deployment))
+                .route("/{id}", get(deploy_health::get_deployment))
+                .route(
+                    "/contract/{contract_id}",
+                    get(deploy_health::list_deployments_for_contract),
+                )
+                .route(
+                    "/{id}/status",
+                    axum::routing::patch(deploy_health::update_deployment_status),
+                )
+                .with_state(deploy_health_state),
         )
         .route(
             "/api/v1/ws/dashboard",
@@ -246,6 +338,10 @@ pub fn build_router(
             get(get_dashboard).with_state(dashboard_state),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .layer(middleware::from_fn_with_state(
+            openapi_validator,
+            openapi_response_validation_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             profiling_state,
             logging_middleware,
@@ -284,7 +380,12 @@ async fn security_headers_middleware(
 }
 
 fn build_cors_layer(config: &AppConfig) -> CorsLayer {
-    if config.cors.allowed_origins.contains(&"*".to_string()) {
+    // Explicitly validate CORS invariants: reject wildcard origin with allow_credentials across all environments.
+    if let Err(e) = config.cors.validate() {
+        panic!("Invalid CORS configuration: {e}");
+    }
+
+    if config.cors.is_wildcard_origin() {
         CorsLayer::new()
             .allow_origin(Any)
             .allow_methods(Any)
@@ -299,10 +400,14 @@ fn build_cors_layer(config: &AppConfig) -> CorsLayer {
                     .unwrap_or_else(|_| panic!("Invalid CORS origin: {}", o))
             })
             .collect();
-        CorsLayer::new()
+        let mut layer = CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins))
             .allow_methods(Any)
-            .allow_headers(Any)
+            .allow_headers(Any);
+        if config.cors.allow_credentials {
+            layer = layer.allow_credentials(true);
+        }
+        layer
     }
 }
 
@@ -314,15 +419,14 @@ mod tests {
         config::Environment,
         services::{
             contract_benchmark::ContractBenchmarkService, error_recovery::ErrorManager,
-            log_aggregator::LogAggregator, log_alerts::AlertManager,
-            sys_metrics::MetricsExporter,
+            log_aggregator::LogAggregator, log_alerts::AlertManager, sys_metrics::MetricsExporter,
         },
     };
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
     fn test_config() -> AppConfig {
-        AppConfig::load(Environment::Development).expect("config")
+        AppConfig::load_isolated(Environment::Development).expect("config")
     }
 
     // Lazy connections: no real DB/Redis required to construct the router.
@@ -361,8 +465,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn build_router_constructs_with_test_state() {
+    #[tokio::test]
+    async fn build_router_constructs_with_test_state() {
         // Constructing the router exercises every `.route`, `.nest`, and
         // `.layer` call. If any handler/state pairing is wrong, or any path
         // syntax is invalid, this panics at build time rather than at
@@ -393,7 +497,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
     }
 
     #[tokio::test]
@@ -410,6 +517,131 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+    }
+
+    #[tokio::test]
+    async fn build_router_allows_bodyless_config_reload_past_content_type_check() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config/reload")
+                    .method("POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Auth middleware rejects the unauthenticated call; it must not be rejected
+        // earlier with 415 by the content-type middleware.
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn profiling_profile_endpoint_uses_request_body() {
+        // Submitting valid values should reach the handler (not use hard-coded zeros).
+        let body = serde_json::json!({
+            "label": "ci-run",
+            "duration_secs": 30,
+            "sample_rate_hz": 50
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/profile")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Handler processes the real payload and returns 200.
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn profiling_profile_endpoint_rejects_invalid_body() {
+        // duration_secs: 0 is invalid per ProfileTriggerRequest::validate.
+        let body = serde_json::json!({
+            "label": "bad",
+            "duration_secs": 0,
+            "sample_rate_hz": 50
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/profile")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn profiling_benchmark_endpoint_uses_request_body() {
+        // Empty samples array should be rejected (service validates >= 1 sample).
+        let body = serde_json::json!({
+            "contract_id": "my-contract",
+            "benchmark_name": "smoke",
+            "samples": []
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/contracts/benchmark")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Service rejects empty samples with 400 Bad Request.
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn build_router_protects_admin_user_mutations() {
+        for uri in [
+            "/api/v1/admin/users/suspend",
+            "/api/v1/admin/roles/revoke",
+            "/api/v1/admin/users/42/role",
+        ] {
+            let response = test_router()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .method("POST")
+                        .header("Content-Type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::UNAUTHORIZED,
+                "route {uri} must require admin auth"
+            );
+        }
     }
 }

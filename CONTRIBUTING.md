@@ -25,6 +25,39 @@ cargo build --package crucible --target wasm32-unknown-unknown
 
 text
 
+### Documentation checks
+
+`scripts/check-docs.sh` is a grep-based guard that rejects placeholder repository
+URLs, stale repository slugs, machine-specific absolute paths, and README badges
+that no longer point at the canonical repository's workflows. Run it locally
+before opening a PR:
+
+```sh
+./scripts/check-docs.sh
+```
+
+The same check runs in the `Docs Check` workflow on pull requests, on pushes to
+`main` that touch documentation, and weekly on `main`.
+
+### Backend CI
+
+`Backend CI` (`.github/workflows/backend-ci.yml`) is the required status check
+for pull requests touching `backend/**`. Keep the `Backend CI / backend` job
+enabled in branch protection. It provisions PostgreSQL and Redis service
+containers, applies `backend/migrations` with `sqlx migrate run`, and enforces:
+
+```sh
+./backend/scripts/check-sqlx-strategy.sh
+cargo fmt -p backend -- --check
+cargo clippy -p backend --all-targets -- -D warnings
+SQLX_OFFLINE=true cargo check -p backend --all-targets
+cargo check -p backend --all-targets
+cargo test -p backend --all-features
+```
+
+The backend uses runtime-checked SQLx queries, so the offline check passes from
+a clean checkout. Compile-time query macros require a committed `.sqlx` cache.
+
 ## Benchmarks
 
 Crucible uses [Criterion](https://github.com/bheisler/criterion.rs) for performance benchmarks. Benchmarks are located in:
@@ -126,6 +159,54 @@ Use this checklist end-to-end:
 - [ ] Update the Examples table in root `README.md` with links to `examples/my-example/src/lib.rs` and `examples/my-example/src/test.rs`
 - [ ] Run `cargo fmt --all`, `cargo clippy --workspace -- -D warnings`, and `cargo test --workspace --all-features`
 - [ ] Request review from at least one maintainer before merge
+
+## Issue Triage
+
+Maintainers and triagers keep the issue tracker useful by assigning labels, priorities, and statuses promptly. This section documents that process.
+
+### Label assignment
+
+Every open issue should carry at least one label from each relevant category:
+
+| Category | Labels |
+|----------|--------|
+| **Area** | `area: backend`, `area: frontend`, `area: contracts`, `area: docs`, `area: infra` |
+| **Type** | `type: bug`, `type: feature`, `type: chore`, `type: question` |
+| **Priority** | `priority: P0` (critical), `priority: P1` (high), `priority: P2` (medium), `priority: P3` (low) |
+| **Status** | `status: needs-triage`, `status: confirmed`, `status: in-progress`, `status: blocked`, `status: wont-fix` |
+
+New issues land with `status: needs-triage` automatically. A triager reviews the issue, reproduces or confirms it, and swaps that label for `status: confirmed` (or `status: wont-fix` with a brief explanation if the issue is out of scope).
+
+### Priority setting
+
+Use this rubric when deciding priority:
+
+- **P0** — Production is broken or data is at risk; requires immediate action.
+- **P1** — Major functionality is degraded with no workaround; fix in the current cycle.
+- **P2** — Important issue with a viable workaround; fix in the next planned cycle.
+- **P3** — Nice-to-have improvement; schedule when capacity allows.
+
+### Status transitions
+
+```
+needs-triage → confirmed → in-progress → (closed / merged)
+             ↘ wont-fix
+             ↘ blocked  (waiting on external dependency or decision)
+```
+
+1. **needs-triage** — Default state for new issues. A triager must review within 48 hours for P0/P1 and within one week for P2/P3.
+2. **confirmed** — The issue is reproducible and in scope. It is ready for someone to pick up.
+3. **in-progress** — A contributor has opened a linked PR or stated they are actively working on it. Add the PR link in a comment.
+4. **blocked** — Progress requires an external dependency, a decision, or input from another team. Add a comment explaining what is needed.
+5. **wont-fix** — The issue is out of scope, a duplicate, or intentional behaviour. Add a closing comment explaining the decision.
+
+### Closing stale issues
+
+Issues with no activity for 60 days are automatically marked `stale` by the bot. A triager may close stale issues or reset the timer by adding a comment if the issue is still relevant.
+
+### Escalating urgent issues
+
+For P0 issues, ping `@benelabs/maintainers` directly in the issue. Do not wait for the weekly triage rotation.
 
 ## Pull Request Process
 

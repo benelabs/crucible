@@ -5,7 +5,7 @@ info:
   version: 0.1.0
   contact:
     name: Crucible Contributors
-    url: https://github.com/anumukul/crucible
+    url: https://github.com/benelabs/crucible
   license:
     name: MIT
 servers:
@@ -70,6 +70,12 @@ paths:
             text/plain:
               schema:
                 type: string
+              example: |
+                NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+                HORIZON_URL="https://horizon-testnet.stellar.org"
+                [DOCUMENTATION]
+                ORG_NAME="Crucible"
+                ORG_URL="https://crucible.dev"
   /health/live:
     get:
       operationId: livenessProbe
@@ -90,6 +96,9 @@ paths:
                   version:
                     type: string
                     example: 0.1.0
+              example:
+                status: ok
+                version: "1.43.0"
   /health/ready:
     get:
       operationId: readinessProbe
@@ -103,18 +112,47 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthReport"
+              example:
+                status: healthy
+                version: "1.43.0"
+                checks:
+                  database:
+                    status: up
+                    message: "Connected to PostgreSQL 15.3"
+                  redis:
+                    status: up
+                    message: "Connected to Redis 7.2"
+                  queue:
+                    status: up
+                    message: "Apalis job queue active"
         "503":
           description: One or more dependencies unavailable
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthReport"
+              example:
+                status: degraded
+                version: "1.43.0"
+                checks:
+                  database:
+                    status: up
+                    message: "Connected to PostgreSQL 15.3"
+                  redis:
+                    status: down
+                    message: "Connection refused on 127.0.0.1:6379"
+                  queue:
+                    status: down
+                    message: "Redis unavailable; queue suspended"
   /api/config:
     get:
       operationId: getConfig
       summary: Get current application configuration
+      description: Returns the active application configuration. Requires admin authentication.
       tags:
         - Config
+      security:
+        - AdminToken: []
       responses:
         "200":
           description: Current configuration
@@ -122,23 +160,64 @@ paths:
             application/json:
               schema:
                 type: object
+              example:
+                environment: production
+                log_level: info
+                database:
+                  max_connections: 20
+                  connect_timeout_secs: 5
+                cors:
+                  allowed_origins:
+                    - "https://app.crucible.dev"
+                  allow_credentials: true
+                feature_flags:
+                  sandbox_enabled: true
+                  graphql_enabled: true
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unauthorized
+                message: "Admin token required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/config/reload:
     post:
       operationId: reloadConfig
-      summary: Reload application configuration
+      summary: Reload application configuration from disk without restarting
+      description: Triggers a hot-reload of the configuration file. Requires admin authentication.
       tags:
         - Config
+      security:
+        - AdminToken: []
       responses:
         "200":
-          description: Configuration reloaded
+          description: Configuration reloaded successfully
           content:
             application/json:
               schema:
                 type: object
+              example:
+                reloaded: true
+                message: "Configuration reloaded successfully"
+                timestamp: "2026-12-19T10:05:00Z"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unauthorized
+                message: "Admin token required"
+                timestamp: "2026-12-19T10:05:00Z"
   /api/v1/profiling/metrics:
     get:
       operationId: getProfilingMetrics
       summary: Get performance metrics
+      description: Returns current performance metrics including uptime, memory usage, active requests, and error rate.
       tags:
         - Profiling
       responses:
@@ -148,10 +227,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MetricsReport"
+              example:
+                uptime_secs: 86423
+                memory_usage_bytes: 134217728
+                active_requests: 12
+                error_rate: 0.002
+                ledger_ingestion_latency_ms: 45
   /api/v1/profiling/health:
     get:
       operationId: getProfilingHealth
       summary: Get system health status
+      description: Returns a summary of system health including database and Redis connectivity.
       tags:
         - Profiling
       responses:
@@ -161,23 +247,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: ok
+                version: "1.43.0"
+                timestamp: "2026-12-19T10:00:00Z"
+                database_connected: true
+                redis_connected: true
   /api/v1/profiling/prometheus:
     get:
       operationId: getPrometheusMetrics
       summary: Get Prometheus-formatted metrics
+      description: Exposes all metrics in the Prometheus text exposition format for scraping.
       tags:
         - Metrics
       responses:
         "200":
-          description: Prometheus metrics
+          description: Prometheus metrics in text format
           content:
             text/plain:
               schema:
                 type: string
+              example: |
+                # HELP crucible_uptime_seconds Total uptime in seconds
+                # TYPE crucible_uptime_seconds gauge
+                crucible_uptime_seconds 86423
+                # HELP crucible_active_requests Current in-flight HTTP requests
+                # TYPE crucible_active_requests gauge
+                crucible_active_requests 12
+                # HELP crucible_error_rate_total Cumulative error rate
+                # TYPE crucible_error_rate_total gauge
+                crucible_error_rate_total 0.002
   /api/v1/profiling/status:
     get:
       operationId: getSystemStatus
       summary: Get detailed system status
+      description: Returns full system status combining health checks and performance metrics.
       tags:
         - Profiling
       responses:
@@ -187,17 +291,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemStatus"
+              example:
+                status: ok
+                metrics:
+                  uptime_secs: 86423
+                  memory_usage_bytes: 134217728
+                  active_requests: 12
+                  error_rate: 0.002
+                  ledger_ingestion_latency_ms: 45
   /api/v1/profiling/profile:
     post:
       operationId: triggerProfileCollection
-      summary: Trigger a profile collection
+      summary: Trigger a CPU/memory profile collection
+      description: Starts a timed profiling session. The resulting profile is stored and retrievable by the returned profile ID.
       tags:
         - Profiling
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/ProfileTriggerRequest"
+            example:
+              label: "post-deploy-baseline"
+              duration_secs: 30
+              sample_rate_hz: 100
       responses:
         "200":
           description: Profile collection triggered
@@ -205,17 +323,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProfileTriggerResponse"
+              example:
+                profile_id: "a3f1c2d4-5e6b-7890-abcd-ef1234567890"
+                status: "collecting"
+        "422":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unprocessable_entity
+                message: "duration_secs must be between 1 and 300"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/profiling/contracts/benchmark:
     post:
       operationId: runContractBenchmark
       summary: Run a contract benchmark
+      description: Executes a named benchmark against a deployed contract and returns a performance summary.
       tags:
         - Profiling
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/ContractBenchmarkRequest"
+            example:
+              contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+              benchmark_name: "transfer-throughput"
+              samples:
+                - function: "transfer"
+                  args: [100, "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN"]
+              baseline: "v1.42.0"
+              thresholds:
+                max_instructions: 500000
+                max_memory_bytes: 65536
       responses:
         "200":
           description: Benchmark results
@@ -223,10 +366,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ContractBenchmarkReport"
+              example:
+                contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+                benchmark_name: "transfer-throughput"
+                summary:
+                  mean_instructions: 312450
+                  p95_instructions: 341200
+                  mean_memory_bytes: 32768
+                  regression_vs_baseline: false
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unprocessable_entity
+                message: "contract_id must be a valid Stellar contract address"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/dashboard:
     get:
       operationId: getDashboard
       summary: Get aggregated dashboard data
+      description: Returns a combined view of system metrics, active recovery tasks, and active alerts.
       tags:
         - Dashboard
       responses:
@@ -236,10 +398,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DashboardData"
+              example:
+                metrics:
+                  uptime: 86423
+                  memory_usage: 134217728
+                  cpu_usage: 12.4
+                active_recovery_tasks:
+                  - task_id: "task-001"
+                    status: "retrying"
+                    attempts: 2
+                active_alerts:
+                  - alert_id: "alert-042"
+                    severity: "warning"
+                    message: "Ledger ingestion latency above threshold"
   /api/v1/dashboard/metrics:
     get:
       operationId: getDashboardMetrics
       summary: Get aggregate contract and pipeline metrics
+      description: Returns high-level counts of contracts, transactions, and error rates over the last 24 hours.
       tags:
         - Dashboard
       responses:
@@ -249,10 +425,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DashboardMetrics"
+              example:
+                total_contracts: 1024
+                total_transactions: 98432
+                avg_processing_time_ms: 23.7
+                failed_transactions_24h: 14
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/dashboard/contracts/{contract_id}/stats:
     get:
       operationId: getContractStats
       summary: Get per-contract usage statistics
+      description: Returns invocation count, last invocation timestamp, and average gas cost for a specific contract.
       tags:
         - Dashboard
       parameters:
@@ -261,7 +444,8 @@ paths:
           required: true
           schema:
             type: string
-          description: Contract identifier
+          description: Stellar contract address (C-prefixed, 56 characters)
+          example: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
       responses:
         "200":
           description: Contract stats
@@ -269,19 +453,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ContractStats"
+              example:
+                contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+                invocation_count: 4821
+                last_invoked: "2026-12-19T09:58:11Z"
+                avg_gas_cost: 1234.56
         "404":
           description: Contract not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: not_found
+                message: "No stats found for contract CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/audit/log:
     post:
       operationId: logAuditEvent
       summary: Record a new audit event
+      description: Appends an immutable audit record. Use this for tracking user actions, permission changes, and system events.
       tags:
         - Audit
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/AuditEventRequest"
+            example:
+              aggregate_id: "user:ga42-bb91"
+              event_type: "role.elevated"
+              user_id: "ga42-bb91"
+              details:
+                from_role: "viewer"
+                to_role: "admin"
+                reason: "On-call escalation approved by team lead"
       responses:
         "201":
           description: Event recorded
@@ -293,10 +500,23 @@ paths:
                   event_id:
                     type: string
                     format: uuid
+              example:
+                event_id: "b2e3c4d5-6f7a-8901-bcde-f12345678901"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unprocessable_entity
+                message: "event_type is required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/audit/reports:
     get:
       operationId: listAuditReports
       summary: List audit reports
+      description: Returns a paginated list of audit events, optionally filtered by event type.
       tags:
         - Audit
       parameters:
@@ -304,7 +524,8 @@ paths:
           in: query
           schema:
             type: string
-          description: Filter by event type
+          description: Filter by event type (e.g. `role.elevated`, `contract.compiled`)
+          example: "role.elevated"
         - name: limit
           in: query
           schema:
@@ -312,6 +533,7 @@ paths:
             default: 50
             maximum: 200
           description: Maximum number of reports to return
+          example: 10
       responses:
         "200":
           description: List of audit reports
@@ -321,10 +543,26 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/AuditEventRecord"
+              example:
+                - id: 1
+                  event_type: "role.elevated"
+                  user_id: "ga42-bb91"
+                  details:
+                    from_role: "viewer"
+                    to_role: "admin"
+                  timestamp: "2026-12-19T09:45:00Z"
+                - id: 2
+                  event_type: "role.elevated"
+                  user_id: "xc77-ee12"
+                  details:
+                    from_role: "developer"
+                    to_role: "admin"
+                  timestamp: "2026-12-18T14:30:00Z"
   /api/v1/audit/reports/{id}:
     get:
       operationId: getAuditReport
       summary: Get a specific audit report
+      description: Fetches a single audit event record by its numeric ID.
       tags:
         - Audit
       parameters:
@@ -334,7 +572,8 @@ paths:
           schema:
             type: integer
             format: int64
-          description: Report ID
+          description: Numeric report ID
+          example: 1
       responses:
         "200":
           description: Audit report details
@@ -342,12 +581,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditEventRecord"
+              example:
+                id: 1
+                event_type: "role.elevated"
+                user_id: "ga42-bb91"
+                details:
+                  from_role: "viewer"
+                  to_role: "admin"
+                  reason: "On-call escalation approved by team lead"
+                timestamp: "2026-12-19T09:45:00Z"
         "404":
           description: Audit report not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: not_found
+                message: "Audit report with id 9999 not found"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/metrics/metrics:
     get:
       operationId: getBusinessMetrics
       summary: Get business metrics in Prometheus format
+      description: Returns business-level counters and gauges (contract invocations, compilation counts, etc.) in Prometheus text format.
       tags:
         - Metrics
       responses:
@@ -357,83 +614,502 @@ paths:
             text/plain:
               schema:
                 type: string
+              example: |
+                # HELP crucible_contract_compilations_total Total successful contract compilations
+                # TYPE crucible_contract_compilations_total counter
+                crucible_contract_compilations_total 2341
+                # HELP crucible_sandbox_executions_total Total sandbox executions
+                # TYPE crucible_sandbox_executions_total counter
+                crucible_sandbox_executions_total 8102
   /api/v1/contracts/compile:
     post:
       operationId: compileContract
-      summary: Compile a Soroban contract
+      summary: Compile a Soroban contract from source
+      description: Accepts a Soroban contract source archive and returns the compiled WASM binary along with any diagnostics.
       tags:
         - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - source_code
+                - contract_name
+              properties:
+                source_code:
+                  type: string
+                  description: Rust source code of the Soroban contract
+                contract_name:
+                  type: string
+                  description: Name used for the compiled artifact
+                optimization_level:
+                  type: string
+                  enum: [debug, release]
+                  default: release
+            example:
+              contract_name: "token"
+              optimization_level: "release"
+              source_code: |
+                #![no_std]
+                use soroban_sdk::{contract, contractimpl, Env, Symbol};
+                #[contract]
+                pub struct TokenContract;
+                #[contractimpl]
+                impl TokenContract {
+                    pub fn hello(env: Env, to: Symbol) -> Symbol { to }
+                }
       responses:
         "200":
-          description: Compilation result
+          description: Compilation succeeded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wasm_base64:
+                    type: string
+                    description: Base64-encoded compiled WASM binary
+                  warnings:
+                    type: array
+                    items:
+                      type: string
+                  size_bytes:
+                    type: integer
+              example:
+                wasm_base64: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
+                warnings: []
+                size_bytes: 1024
+        "422":
+          description: Compilation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: compilation_error
+                message: "error[E0425]: cannot find value `undefined_var` in this scope"
+                timestamp: "2026-12-19T10:00:00Z"
+  /api/v1/contracts/verify-bytecode:
+    post:
+      operationId: verifyBytecode
+      summary: Verify contract bytecode against source
+      description: Recompiles the provided source and asserts the resulting WASM hash matches the supplied bytecode hash.
+      tags:
+        - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - wasm_base64
+                - source_code
+              properties:
+                wasm_base64:
+                  type: string
+                  description: Base64-encoded WASM to verify
+                source_code:
+                  type: string
+                  description: Original Rust source code
+            example:
+              wasm_base64: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
+              source_code: |
+                #![no_std]
+                use soroban_sdk::{contract, contractimpl, Env, Symbol};
+                #[contract]
+                pub struct TokenContract;
+                #[contractimpl]
+                impl TokenContract {
+                    pub fn hello(env: Env, to: Symbol) -> Symbol { to }
+                }
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified:
+                    type: boolean
+                  wasm_hash:
+                    type: string
+                  message:
+                    type: string
+              example:
+                verified: true
+                wasm_hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+                message: "Bytecode matches compiled source"
+        "422":
+          description: Verification failed — hash mismatch or compilation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: verification_failed
+                message: "WASM hash mismatch: expected 9f86d08... got ab12cd34..."
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/contracts/analyze-dependencies:
     post:
       operationId: analyzeDependencies
       summary: Analyze contract dependencies
+      description: Parses the contract manifest and returns a resolved dependency tree with version and license information.
       tags:
         - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - cargo_toml
+              properties:
+                cargo_toml:
+                  type: string
+                  description: Contents of the contract's Cargo.toml
+            example:
+              cargo_toml: |
+                [package]
+                name = "my-token"
+                version = "0.1.0"
+                edition = "2021"
+
+                [dependencies]
+                soroban-sdk = "21.0"
       responses:
         "200":
           description: Dependency analysis
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dependencies:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        version:
+                          type: string
+                        license:
+                          type: string
+                        transitive:
+                          type: boolean
+              example:
+                dependencies:
+                  - name: "soroban-sdk"
+                    version: "21.7.0"
+                    license: "Apache-2.0"
+                    transitive: false
+                  - name: "soroban-env-common"
+                    version: "21.7.0"
+                    license: "Apache-2.0"
+                    transitive: true
   /api/v1/contracts/compliance-check:
     post:
       operationId: checkCompliance
       summary: Check contract compliance
+      description: Runs static analysis against the contract WASM to flag unsafe patterns, missing access controls, or policy violations.
       tags:
         - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - wasm_base64
+              properties:
+                wasm_base64:
+                  type: string
+                  description: Base64-encoded WASM binary to analyze
+                policy:
+                  type: string
+                  enum: [strict, standard, permissive]
+                  default: standard
+            example:
+              wasm_base64: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
+              policy: "standard"
       responses:
         "200":
           description: Compliance check result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  compliant:
+                    type: boolean
+                  violations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        rule:
+                          type: string
+                        severity:
+                          type: string
+                        description:
+                          type: string
+              example:
+                compliant: true
+                violations: []
   /api/v1/contracts/logs:
     post:
       operationId: logContractCall
       summary: Log a contract call
+      description: Records a contract invocation event for auditing and analytics. The idempotency key prevents duplicate entries.
       tags:
         - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - contract_id
+                - function_name
+              properties:
+                contract_id:
+                  type: string
+                  description: Stellar contract address
+                function_name:
+                  type: string
+                  description: Name of the invoked function
+                caller:
+                  type: string
+                  description: Stellar account address of the caller
+                args_json:
+                  type: string
+                  description: JSON-serialized function arguments
+                ledger_sequence:
+                  type: integer
+                  description: Stellar ledger sequence number
+            example:
+              contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+              function_name: "transfer"
+              caller: "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN"
+              args_json: '{"amount": 100, "to": "GBMVGPJKH2KMQNV5JVDQ2OPQE3CBXXKBQKZJAQX6LHXLDYQ5ZQXBFK"}'
+              ledger_sequence: 54321
       responses:
         "200":
           description: Call logged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  log_id:
+                    type: integer
+                    format: int64
+              example:
+                log_id: 98712
     get:
       operationId: getContractLogs
       summary: Get contract call logs
+      description: Returns a list of recent contract invocation logs, optionally filtered by contract ID.
       tags:
         - Contracts
+      parameters:
+        - name: contract_id
+          in: query
+          schema:
+            type: string
+          description: Filter logs by contract address
+          example: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 500
+          description: Maximum number of log entries to return
       responses:
         "200":
           description: Contract call logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    log_id:
+                      type: integer
+                      format: int64
+                    contract_id:
+                      type: string
+                    function_name:
+                      type: string
+                    caller:
+                      type: string
+                    ledger_sequence:
+                      type: integer
+                    created_at:
+                      type: string
+                      format: date-time
+              example:
+                - log_id: 98712
+                  contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+                  function_name: "transfer"
+                  caller: "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN"
+                  ledger_sequence: 54321
+                  created_at: "2026-12-19T09:50:00Z"
   /api/v1/contracts/upgrade-plan:
     post:
       operationId: createUpgradePlan
       summary: Create a contract upgrade plan
+      description: Generates a migration plan for upgrading a deployed contract to a new WASM binary, including storage compatibility analysis.
       tags:
         - Contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - contract_id
+                - new_wasm_base64
+              properties:
+                contract_id:
+                  type: string
+                  description: Address of the deployed contract to upgrade
+                new_wasm_base64:
+                  type: string
+                  description: Base64-encoded new WASM binary
+                notes:
+                  type: string
+                  description: Optional migration notes
+            example:
+              contract_id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+              new_wasm_base64: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
+              notes: "Add transfer_from function; storage layout unchanged"
       responses:
         "200":
           description: Upgrade plan created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan_id:
+                    type: string
+                    format: uuid
+                  storage_compatible:
+                    type: boolean
+                  breaking_changes:
+                    type: array
+                    items:
+                      type: string
+                  recommended_steps:
+                    type: array
+                    items:
+                      type: string
+              example:
+                plan_id: "c3d4e5f6-7890-1234-abcd-ef5678901234"
+                storage_compatible: true
+                breaking_changes: []
+                recommended_steps:
+                  - "Upload new WASM to network"
+                  - "Call upgrade() on the contract"
+                  - "Verify new entry-points with crucible integration tests"
   /api/v1/contracts/templates:
     get:
       operationId: getTemplates
       summary: Get contract templates
+      description: Returns a catalogue of built-in Soroban contract templates available for scaffolding.
       tags:
         - Contracts
       responses:
         "200":
           description: List of contract templates
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    name:
+                      type: string
+                    description:
+                      type: string
+                    tags:
+                      type: array
+                      items:
+                        type: string
+              example:
+                - id: "token"
+                  name: "Fungible Token (SEP-41)"
+                  description: "Standard Stellar Asset Contract-compatible fungible token"
+                  tags: ["token", "sep-41", "fungible"]
+                - id: "nft"
+                  name: "Non-Fungible Token"
+                  description: "NFT contract with mint, transfer, and burn operations"
+                  tags: ["nft", "collectible"]
+                - id: "multisig"
+                  name: "Multi-signature Wallet"
+                  description: "M-of-N threshold signing contract"
+                  tags: ["governance", "wallet"]
   /api/v1/networks:
     get:
       operationId: getNetworks
       summary: Get available Stellar networks
+      description: Returns the list of Stellar networks the backend is configured to interact with.
       tags:
         - Contracts
       responses:
         "200":
           description: List of networks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    name:
+                      type: string
+                    passphrase:
+                      type: string
+                    horizon_url:
+                      type: string
+                    soroban_rpc_url:
+                      type: string
+              example:
+                - id: "testnet"
+                  name: "Stellar Testnet"
+                  passphrase: "Test SDF Network ; September 2015"
+                  horizon_url: "https://horizon-testnet.stellar.org"
+                  soroban_rpc_url: "https://soroban-testnet.stellar.org"
+                - id: "mainnet"
+                  name: "Stellar Mainnet"
+                  passphrase: "Public Global Stellar Network ; September 2015"
+                  horizon_url: "https://horizon.stellar.org"
+                  soroban_rpc_url: "https://soroban-rpc.mainnet.stellar.gateway.fm"
   /api/v1/admin/system-stats:
     get:
       operationId: getSystemStats
       summary: Get system statistics
+      description: Returns real-time system statistics. Requires admin authentication.
       tags:
         - Admin
+      security:
+        - AdminToken: []
       responses:
         "200":
           description: System statistics
@@ -441,35 +1117,141 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemStatsResponse"
+              example:
+                database_connected: true
+                redis_connected: true
+                total_contract_calls: 1048576
+                system_uptime_secs: 86423
+                maintenance_mode: false
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unauthorized
+                message: "Admin token required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/admin/maintenance:
     post:
       operationId: setMaintenanceMode
       summary: Enable or disable maintenance mode
+      description: Toggles maintenance mode. While enabled, all non-admin API requests return 503. Requires admin authentication.
       tags:
         - Admin
+      security:
+        - AdminToken: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/MaintenanceRequest"
+            example:
+              enabled: true
       responses:
         "200":
           description: Maintenance mode updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  maintenance_mode:
+                    type: boolean
+                  updated_at:
+                    type: string
+                    format: date-time
+              example:
+                maintenance_mode: true
+                updated_at: "2026-12-19T10:00:00Z"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unauthorized
+                message: "Admin token required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/admin/logs:
     get:
       operationId: getAdminLogs
       summary: Get administrative logs
+      description: Returns recent admin-level log entries (config changes, maintenance toggles, role changes). Requires admin authentication.
       tags:
         - Admin
+      security:
+        - AdminToken: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+            maximum: 1000
+          description: Maximum number of log entries to return
       responses:
         "200":
           description: Admin log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: integer
+                      format: int64
+                    action:
+                      type: string
+                    actor:
+                      type: string
+                    details:
+                      type: object
+                    timestamp:
+                      type: string
+                      format: date-time
+              example:
+                - id: 501
+                  action: "maintenance.enabled"
+                  actor: "admin:ga42-bb91"
+                  details:
+                    reason: "Scheduled database migration"
+                  timestamp: "2026-12-19T09:00:00Z"
+                - id: 502
+                  action: "maintenance.disabled"
+                  actor: "admin:ga42-bb91"
+                  details: {}
+                  timestamp: "2026-12-19T09:45:00Z"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unauthorized
+                message: "Admin token required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/errors/dashboard/build-errors:
     get:
       operationId: getBuildErrorAnalytics
       summary: Get build error analytics
+      description: Returns aggregated build error counts grouped by error type, plus a list of recent individual errors.
       tags:
         - Errors
+      parameters:
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Return only errors occurring after this timestamp (ISO 8601)
+          example: "2026-12-18T00:00:00Z"
       responses:
         "200":
           description: Build error analytics
@@ -477,17 +1259,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BuildErrorAnalytics"
+              example:
+                total_errors: 47
+                error_types:
+                  - ["compilation_error", 31]
+                  - ["link_error", 9]
+                  - ["type_error", 7]
+                recent_errors:
+                  - id: 1201
+                    error_type: "compilation_error"
+                    message: "error[E0425]: cannot find value `bal` in this scope"
+                    occurred_at: "2026-12-19T09:50:00Z"
+                  - id: 1202
+                    error_type: "link_error"
+                    message: "undefined symbol: soroban_env_interface"
+                    occurred_at: "2026-12-19T09:48:00Z"
   /api/v1/sandbox/execute:
     post:
       operationId: executeContract
       summary: Execute a Soroban contract in a bounded sandbox
+      description: Runs a Soroban contract function in an isolated sandbox environment. Execution is CPU- and memory-capped. The contract WASM is never persisted.
       tags:
         - Sandbox
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/ContractExecutionRequest"
+            example:
+              wasm_base64: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
+              function: "hello"
+              args:
+                - type: symbol
+                  value: "world"
       responses:
         "200":
           description: Execution result
@@ -495,26 +1300,79 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ContractExecutionResponse"
+              example:
+                success: true
+                result:
+                  type: symbol
+                  value: "world"
+                gas_used: 312450
+                events: []
         "422":
-          description: Validation error
+          description: Validation error — missing required fields or invalid WASM
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unprocessable_entity
+                message: "wasm_base64 is not valid base64-encoded WASM"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/coverage:
     post:
       operationId: submitCoverage
       summary: Submit a coverage snapshot
+      description: Records test coverage data for a project. Snapshots are stored and queryable by project name.
       tags:
         - Coverage
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/NewTestCoverage"
+            example:
+              project: "crucible-token-example"
+              coverage_data:
+                line_coverage: 0.94
+                branch_coverage: 0.87
+                covered_lines: 282
+                total_lines: 300
+                uncovered_lines: [45, 102, 178, 199, 203, 211]
       responses:
         "201":
-          description: Coverage recorded
+          description: Coverage snapshot recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  snapshot_id:
+                    type: integer
+                    format: int64
+                  project:
+                    type: string
+                  recorded_at:
+                    type: string
+                    format: date-time
+              example:
+                snapshot_id: 7731
+                project: "crucible-token-example"
+                recorded_at: "2026-12-19T10:00:00Z"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: unprocessable_entity
+                message: "project is required"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/coverage/{project}:
     get:
       operationId: getLatestCoverage
       summary: Get the latest coverage snapshot for a project
+      description: Returns the most recently submitted coverage snapshot for the given project name.
       tags:
         - Coverage
       parameters:
@@ -523,23 +1381,84 @@ paths:
           required: true
           schema:
             type: string
-          description: Project name
+          description: Project name as supplied when submitting coverage
+          example: "crucible-token-example"
       responses:
         "200":
-          description: Latest coverage data
+          description: Latest coverage snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  snapshot_id:
+                    type: integer
+                    format: int64
+                  project:
+                    type: string
+                  coverage_data:
+                    type: object
+                  recorded_at:
+                    type: string
+                    format: date-time
+              example:
+                snapshot_id: 7731
+                project: "crucible-token-example"
+                coverage_data:
+                  line_coverage: 0.94
+                  branch_coverage: 0.87
+                  covered_lines: 282
+                  total_lines: 300
+                recorded_at: "2026-12-19T10:00:00Z"
         "404":
-          description: No coverage data found
+          description: No coverage data found for the given project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: not_found
+                message: "No coverage snapshots found for project 'crucible-token-example'"
+                timestamp: "2026-12-19T10:00:00Z"
   /api/v1/graphql:
     post:
       operationId: graphqlQuery
       summary: Execute a federated GraphQL query
+      description: Accepts a GraphQL query or mutation and returns the result. Introspection is enabled in non-production environments.
       tags:
         - GraphQL
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/GraphQLRequest"
+            examples:
+              contractStats:
+                summary: Query contract stats
+                value:
+                  query: |
+                    query ContractStats($id: String!) {
+                      contractStats(contractId: $id) {
+                        invocationCount
+                        avgGasCost
+                        lastInvoked
+                      }
+                    }
+                  operation_name: "ContractStats"
+                  variables:
+                    id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
+              dashboardMetrics:
+                summary: Query dashboard metrics
+                value:
+                  query: |
+                    query {
+                      dashboardMetrics {
+                        totalContracts
+                        totalTransactions
+                        failedTransactions24h
+                      }
+                    }
       responses:
         "200":
           description: GraphQL response
@@ -547,23 +1466,103 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GraphQLResponse"
+              examples:
+                contractStats:
+                  summary: Successful contract stats response
+                  value:
+                    data:
+                      contractStats:
+                        invocationCount: 4821
+                        avgGasCost: 1234.56
+                        lastInvoked: "2026-12-19T09:58:11Z"
+                    errors: null
+                withError:
+                  summary: Response with a field error
+                  value:
+                    data: null
+                    errors:
+                      - message: "Contract not found"
+                        path: ["contractStats"]
   /api/v1/ws/dashboard:
     get:
       operationId: wsDashboard
       summary: WebSocket endpoint for real-time dashboard updates
+      description: |
+        Upgrades the connection to WebSocket. After upgrade the server pushes
+        `DashboardMetrics` JSON frames whenever aggregate metrics change.
+
+        Connect with:
+        ```
+        ws://localhost:3000/api/v1/ws/dashboard
+        ```
+        Each pushed frame is a JSON object matching the `DashboardMetrics` schema.
       tags:
         - WebSocket
       responses:
         "101":
           description: WebSocket upgrade successful
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                example: websocket
+            Connection:
+              schema:
+                type: string
+                example: Upgrade
+        "400":
+          description: WebSocket upgrade failed — missing or invalid Upgrade header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: bad_request
+                message: "WebSocket upgrade required"
+                timestamp: "2026-12-19T10:00:00Z"
 components:
+  securitySchemes:
+    AdminToken:
+      type: http
+      scheme: bearer
+      description: JWT issued by the admin authentication service. Pass as `Authorization: Bearer <token>`.
   schemas:
+    ErrorResponse:
+      type: object
+      description: Single JSON body returned by every error path (handlers, middleware rejections and the router fallback).
+      required:
+        - code
+        - message
+        - timestamp
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code, e.g. not_found.
+          example: not_found
+        message:
+          type: string
+          description: Human-readable error message.
+          example: "The requested resource was not found"
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-19T10:00:00Z"
+        details:
+          type: object
+          description: Optional structured details, e.g. retry_after_seconds.
+          example:
+            retry_after_seconds: 30
+        request_id:
+          type: string
+          description: Value of the x-request-id header for the failed request.
+          example: "01HXYZ9ABCDEF1234567890AB"
     HealthReport:
       type: object
       properties:
         status:
           type: string
           enum: [healthy, degraded]
+          example: healthy
         checks:
           type: object
           properties:
@@ -575,47 +1574,61 @@ components:
               $ref: "#/components/schemas/CheckResult"
         version:
           type: string
+          example: "1.43.0"
     CheckResult:
       type: object
       properties:
         status:
           type: string
           enum: [up, down]
+          example: up
         message:
           type: string
+          example: "Connected to PostgreSQL 15.3"
     MetricsReport:
       type: object
       properties:
         uptime_secs:
           type: integer
+          example: 86423
         memory_usage_bytes:
           type: integer
+          example: 134217728
         active_requests:
           type: integer
+          example: 12
         error_rate:
           type: number
           format: float
+          example: 0.002
         ledger_ingestion_latency_ms:
           type: integer
+          example: 45
     HealthResponse:
       type: object
       properties:
         status:
           type: string
+          example: ok
         version:
           type: string
+          example: "1.43.0"
         timestamp:
           type: string
           format: date-time
+          example: "2026-12-19T10:00:00Z"
         database_connected:
           type: boolean
+          example: true
         redis_connected:
           type: boolean
+          example: true
     SystemStatus:
       type: object
       properties:
         status:
           type: string
+          example: ok
         metrics:
           $ref: "#/components/schemas/MetricsReport"
     ProfileTriggerRequest:
@@ -623,45 +1636,66 @@ components:
       properties:
         label:
           type: string
+          example: "post-deploy-baseline"
         duration_secs:
           type: integer
+          example: 30
         sample_rate_hz:
           type: integer
           default: 100
+          example: 100
     ProfileTriggerResponse:
       type: object
       properties:
         profile_id:
           type: string
           format: uuid
+          example: "a3f1c2d4-5e6b-7890-abcd-ef1234567890"
         status:
           type: string
+          example: "collecting"
     ContractBenchmarkRequest:
       type: object
       properties:
         contract_id:
           type: string
+          example: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
         benchmark_name:
           type: string
+          example: "transfer-throughput"
         samples:
           type: array
           items:
             type: object
+          example:
+            - function: "transfer"
+              args: [100, "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN"]
         baseline:
           type: string
           nullable: true
+          example: "v1.42.0"
         thresholds:
           type: object
           nullable: true
+          example:
+            max_instructions: 500000
+            max_memory_bytes: 65536
     ContractBenchmarkReport:
       type: object
       properties:
         contract_id:
           type: string
+          example: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
         benchmark_name:
           type: string
+          example: "transfer-throughput"
         summary:
           type: object
+          example:
+            mean_instructions: 312450
+            p95_instructions: 341200
+            mean_memory_bytes: 32768
+            regression_vs_baseline: false
     DashboardData:
       type: object
       properties:
@@ -671,97 +1705,142 @@ components:
           type: array
           items:
             type: object
+          example:
+            - task_id: "task-001"
+              status: "retrying"
+              attempts: 2
         active_alerts:
           type: array
           items:
             type: object
+          example:
+            - alert_id: "alert-042"
+              severity: "warning"
+              message: "Ledger ingestion latency above threshold"
     SystemMetrics:
       type: object
       properties:
         uptime:
           type: integer
+          example: 86423
         memory_usage:
           type: integer
+          example: 134217728
         cpu_usage:
           type: number
           format: float
+          example: 12.4
     DashboardMetrics:
       type: object
       properties:
         total_contracts:
           type: integer
+          example: 1024
         total_transactions:
           type: integer
+          example: 98432
         avg_processing_time_ms:
           type: number
           format: float
+          example: 23.7
         failed_transactions_24h:
           type: integer
+          example: 14
         timestamp:
           type: string
           format: date-time
+          example: "2026-12-19T10:00:00Z"
     ContractStats:
       type: object
       properties:
         contract_id:
           type: string
+          example: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
         invocation_count:
           type: integer
+          example: 4821
         last_invoked:
           type: string
           format: date-time
           nullable: true
+          example: "2026-12-19T09:58:11Z"
         avg_gas_cost:
           type: number
           format: float
+          example: 1234.56
     AuditEventRequest:
       type: object
       properties:
         aggregate_id:
           type: string
+          example: "user:ga42-bb91"
         event_type:
           type: string
+          example: "role.elevated"
         user_id:
           type: string
+          example: "ga42-bb91"
         details:
           type: object
+          example:
+            from_role: "viewer"
+            to_role: "admin"
+            reason: "On-call escalation approved by team lead"
     AuditEventRecord:
       type: object
       properties:
         id:
           type: integer
           format: int64
+          example: 1
         event_type:
           type: string
+          example: "role.elevated"
         user_id:
           type: string
           nullable: true
+          example: "ga42-bb91"
         details:
           type: object
+          example:
+            from_role: "viewer"
+            to_role: "admin"
         timestamp:
           type: string
           format: date-time
+          example: "2026-12-19T09:45:00Z"
     NewTestCoverage:
       type: object
       properties:
         project:
           type: string
+          example: "crucible-token-example"
         coverage_data:
           type: object
+          example:
+            line_coverage: 0.94
+            branch_coverage: 0.87
+            covered_lines: 282
+            total_lines: 300
     SystemStatsResponse:
       type: object
       properties:
         database_connected:
           type: boolean
+          example: true
         redis_connected:
           type: boolean
+          example: true
         total_contract_calls:
           type: integer
           format: int64
+          example: 1048576
         system_uptime_secs:
           type: integer
+          example: 86423
         maintenance_mode:
           type: boolean
+          example: false
     MaintenanceRequest:
       type: object
       required:
@@ -769,12 +1848,14 @@ components:
       properties:
         enabled:
           type: boolean
+          example: true
     BuildErrorAnalytics:
       type: object
       properties:
         total_errors:
           type: integer
           format: int64
+          example: 47
         error_types:
           type: array
           items:
@@ -784,6 +1865,10 @@ components:
             items:
               - type: string
               - type: integer
+          example:
+            - ["compilation_error", 31]
+            - ["link_error", 9]
+            - ["type_error", 7]
         recent_errors:
           type: array
           items:
@@ -794,13 +1879,17 @@ components:
         id:
           type: integer
           format: int64
+          example: 1201
         error_type:
           type: string
+          example: "compilation_error"
         message:
           type: string
+          example: "error[E0425]: cannot find value `bal` in this scope"
         occurred_at:
           type: string
           format: date-time
+          example: "2026-12-19T09:50:00Z"
     ContractExecutionRequest:
       type: object
       required:
@@ -810,27 +1899,38 @@ components:
         wasm_base64:
           type: string
           description: Base64-encoded WASM binary
+          example: "AGFzbQEAAAABBgFgAX8BfwMCAQAHCQEFaGVsbG8AAAQAAA=="
         function:
           type: string
           description: Contract function to invoke
+          example: "hello"
         args:
           type: array
           items:
             type: object
           description: Function arguments
+          example:
+            - type: symbol
+              value: "world"
     ContractExecutionResponse:
       type: object
       properties:
         success:
           type: boolean
+          example: true
         result:
           type: object
+          example:
+            type: symbol
+            value: "world"
         gas_used:
           type: integer
+          example: 312450
         events:
           type: array
           items:
             type: object
+          example: []
     GraphQLRequest:
       type: object
       required:
@@ -838,29 +1938,40 @@ components:
       properties:
         query:
           type: string
+          example: "query { dashboardMetrics { totalContracts totalTransactions } }"
         operation_name:
           type: string
+          example: "DashboardMetrics"
         variables:
           type: object
+          example:
+            id: "CCWAMYJME4YOZMVX35E4P7CXPD5EVBHBDKVQOLWNQWQE4LDYB4FWZOT"
     GraphQLResponse:
       type: object
       properties:
         data:
           type: object
           nullable: true
+          example:
+            dashboardMetrics:
+              totalContracts: 1024
+              totalTransactions: 98432
         errors:
           type: array
           items:
             $ref: "#/components/schemas/GraphQLError"
+          nullable: true
     GraphQLError:
       type: object
       properties:
         message:
           type: string
+          example: "Contract not found"
         path:
           type: array
           items:
             type: string
+          example: ["contractStats"]
 x-webhooks:
   dashboard-updates:
     post:
@@ -871,3 +1982,9 @@ x-webhooks:
           application/json:
             schema:
               $ref: "#/components/schemas/DashboardMetrics"
+            example:
+              total_contracts: 1025
+              total_transactions: 98450
+              avg_processing_time_ms: 23.1
+              failed_transactions_24h: 14
+              timestamp: "2026-12-19T10:01:00Z"

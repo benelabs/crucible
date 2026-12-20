@@ -21,6 +21,28 @@
 //! **Host-only:** [`RevertAssertion`] depends on [`std::panic::catch_unwind`]
 //! and is intended exclusively for `#[cfg(test)]` use on the host.
 
+/// Asserts that a balance increased from `before` to `after`.
+#[track_caller]
+pub fn assert_balance_increased(before: i128, after: i128) {
+    assert!(
+        after > before,
+        "expected balance to increase, but it changed from {} to {}",
+        before,
+        after
+    );
+}
+
+/// Asserts that a balance decreased from `before` to `after`.
+#[track_caller]
+pub fn assert_balance_decreased(before: i128, after: i128) {
+    assert!(
+        after < before,
+        "expected balance to decrease, but it changed from {} to {}",
+        before,
+        after
+    );
+}
+
 /// The expectation a [`RevertAssertion`] checks about *why* a call reverted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ErrorExpectation {
@@ -345,7 +367,7 @@ fn contract_error_code(error: soroban_sdk::Error) -> u32 {
 /// The Soroban host renders contract failures as
 /// `HostError: Error(Contract, #7)`; this pulls the `7` out of that. Returns
 /// `None` for any payload that is not a contract error.
-fn parse_contract_error_code(message: &str) -> Option<u32> {
+pub(crate) fn parse_contract_error_code(message: &str) -> Option<u32> {
     let after = message.split("Error(Contract, #").nth(1)?;
     let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
@@ -375,6 +397,61 @@ mod tests {
         );
         assert_eq!(parse_contract_error_code("plain old panic"), None);
     }
+}
+
+/// Core assertion helper for `assert_reverts!(.., err = ..)`.
+///
+/// Checks that `outcome` is a revert carrying `expected`'s contract error
+/// code. When a `registry` is given, the actual error is demangled back to its
+/// `#[contracterror]` variant name so the failure diff names both sides.
+#[doc(hidden)]
+#[track_caller]
+pub fn assert_reverted_with_error<E>(
+    outcome: std::thread::Result<()>,
+    expected: E,
+    expr: &str,
+    registry: Option<&crate::env::ErrorRegistry>,
+) where
+    E: Copy + std::fmt::Debug + Into<soroban_sdk::Error>,
+{
+    let expected_code = contract_error_code(expected.into());
+    let expected_desc = std::format!(
+        "{name} (contract error #{expected_code})",
+        name = crate::env::ErrorRegistry::variant_name(&expected),
+    );
+
+    let payload = match outcome {
+        Ok(()) => panic!(
+            "assert_reverts! failed: the expression did not revert (panic).\n\
+             \n\
+             Expression : {expr}\n\
+             Expected   : {expected_desc}",
+        ),
+        Err(payload) => payload,
+    };
+
+    let message = panic_payload_message(payload.as_ref());
+    let actual_code = message.as_deref().and_then(parse_contract_error_code);
+    if actual_code == Some(expected_code) {
+        return;
+    }
+
+    let actual = match actual_code {
+        Some(code) => match registry.and_then(|r| r.lookup(code)) {
+            Some(name) => std::format!("{name} (contract error #{code})"),
+            None => std::format!("contract error #{code}"),
+        },
+        None => "no contract error code in the panic payload".to_string(),
+    };
+    panic!(
+        "assert_reverts! failed: the expression reverted with a different error.\n\
+         \n\
+         Expression : {expr}\n\
+         Expected   : {expected_desc}\n\
+         Actual     : {actual}\n\
+         Panic      : {panic}",
+        panic = message.as_deref().unwrap_or("<unavailable>"),
+    );
 }
 
 /// Helper trait to obtain a reference to a `soroban_sdk::Env`.
@@ -491,6 +568,69 @@ pub fn assert_emitted_event(
             total_count = total_events_count,
         );
     }
+}
+
+/// Core assertion helper for `assert_emitted_with_topics!`.
+///
+/// Unlike `assert_emitted!`, this requires the full topic sequence to match.
+pub fn assert_emitted_event_with_topics(
+    env: &soroban_sdk::Env,
+    contract: Option<&soroban_sdk::Address>,
+    expected_topics: soroban_sdk::Vec<soroban_sdk::Val>,
+    expected_data: Option<soroban_sdk::Val>,
+) {
+    use soroban_env_host::Compare as _;
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::xdr::{self, ScAddress};
+    use soroban_sdk::FromVal as _;
+    use soroban_sdk::IntoVal as _;
+
+    let all_events = env.events().all();
+    for event in all_events.events() {
+        let Some(hash) = event.contract_id.as_ref() else {
+            continue;
+        };
+        let sc_addr = ScAddress::Contract(hash.clone());
+        let event_contract = soroban_sdk::Address::from_val(env, &sc_addr);
+        if contract.is_some_and(|expected| expected != &event_contract) {
+            continue;
+        }
+
+        let xdr::ContractEventBody::V0(ref body) = event.body;
+        let event_topics: soroban_sdk::Vec<soroban_sdk::Val> = body.topics.clone().into_val(env);
+        if event_topics.len() != expected_topics.len()
+            || !expected_topics
+                .iter()
+                .zip(event_topics.iter())
+                .all(|(expected, actual)| {
+                    env.compare(&expected, &actual) == Ok(core::cmp::Ordering::Equal)
+                })
+        {
+            continue;
+        }
+
+        let event_data: soroban_sdk::Val = body.data.clone().into_val(env);
+        if expected_data.as_ref().is_some_and(|expected| {
+            env.compare(&event_data, expected) != Ok(core::cmp::Ordering::Equal)
+        }) {
+            continue;
+        }
+
+        return;
+    }
+
+    panic!(
+        "assert_emitted_with_topics! failed: no event matched the exact topics.\n\
+         \n\
+         Contract       : {contract:?}\n\
+         Expected topics: {topics:?}\n\
+         Expected data  : {data:?}\n\
+         Total events emitted in env: {total_count}",
+        contract = contract,
+        topics = expected_topics,
+        data = expected_data,
+        total_count = all_events.events().len(),
+    );
 }
 
 /// Core assertion helper for `assert_not_emitted!`.

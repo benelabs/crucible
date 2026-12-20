@@ -4,7 +4,10 @@ members = [
     "contracts/crucible",
     "contracts/treasury",
     "contracts/proxy",
+    "contracts/oracle",
     "contracts/zk_verifier",
+    "contracts/governance",
+    "contracts/insurance",
     "crucible-macros",
     "examples/counter",
     "examples/token",
@@ -18,31 +21,47 @@ members = [
     "examples/lending",
     "examples/prediction-market",
     "examples/escrow-multi-arbiter",
-    "examples/options-protocol",
-    "examples/amm-pool",
-    "examples/yield-vault",
-    "examples/bounty-escrow",
-    "examples/nft-rental",
-    "examples/payment-streaming",
-    "examples/insurance-mutual",
-    "examples/portfolio-index",
     "examples/flash-mint",
-    "examples/lottery",
+    "examples/amm-pool",
+    "examples/bounty-escrow",
+    "examples/dex",
+    "examples/escrow",
     "examples/gaming-crafting",
-    "examples/smart-wallet",
-    "examples/quadratic-funding",
+    "examples/insurance-mutual",
     "examples/liquid-staking",
+    "examples/lottery",
+    "examples/multisig",
+    "examples/nft-marketplace",
+    "examples/nft-rental",
+    "examples/options-protocol",
+    "examples/payment-streaming",
+    "examples/portfolio-index",
+    "examples/quadratic-funding",
+    "examples/reputation",
+    "examples/smart-wallet",
+    "examples/vault",
+    "examples/yield-vault",
+    "examples/access-controlled-treasury",
+    "examples/upgradeable-contract",
+    "examples/contract-factory",
+    "examples/multisig-wallet",
+    "examples/storage-rent-optimization",
+    "examples/event-indexed-query",
+    "examples/rate-limited-faucet",
+]
+exclude = [
+    "contracts/supply_chain",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "1.32.3"
+version = "1.44.0"
 edition = "2021"
 rust-version = "1.91.0"
 license = "MIT"
 description = "A batteries-included testing toolkit for Soroban smart contracts."
-repository = "https://github.com/anumukul/crucible"
-homepage = "https://github.com/anumukul/crucible"
+repository = "https://github.com/benelabs/crucible"
+homepage = "https://github.com/benelabs/crucible"
 authors = ["Crucible Contributors"]
 
 [profile.release]
@@ -50,7 +69,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+overflow-checks = true
 
 [workspace.dependencies]
-soroban-sdk = { version = "26", features = ["testutils"] }
+soroban-sdk = { version = "28", features = ["testutils"] }
 crucible-macros = { path = "crucible-macros", version = "1.16.0" }

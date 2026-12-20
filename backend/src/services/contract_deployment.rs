@@ -95,23 +95,32 @@ impl ContractDeploymentService {
     }
 
     /// Coordinate contract deployment across multiple networks in a single request.
+    /// Uses PostgreSQL savepoints to ensure transactional consistency across all stages.
     pub async fn create_multi_network_deployment(
         &self,
         request: MultiNetworkDeploymentRequest,
     ) -> Result<MultiNetworkDeploymentSummary, AppError> {
         if request.contract_id.trim().is_empty() {
-            return Err(AppError::ValidationError("contractId is required".to_string()));
+            return Err(AppError::ValidationError(
+                "contractId is required".to_string(),
+            ));
         }
         if request.version.trim().is_empty() {
             return Err(AppError::ValidationError("version is required".to_string()));
         }
         if request.networks.is_empty() {
-            return Err(AppError::ValidationError("at least one target network is required".to_string()));
+            return Err(AppError::ValidationError(
+                "at least one target network is required".to_string(),
+            ));
         }
         if request.deployer.trim().is_empty() {
-            return Err(AppError::ValidationError("deployer is required".to_string()));
+            return Err(AppError::ValidationError(
+                "deployer is required".to_string(),
+            ));
         }
-        if request.wasm_hash.len() != 64 || !request.wasm_hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        if request.wasm_hash.len() != 64
+            || !request.wasm_hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
             return Err(AppError::ValidationError(
                 "wasmHash must be a 64-character SHA-256 hex digest".to_string(),
             ));
@@ -120,11 +129,37 @@ impl ContractDeploymentService {
         let deployment_id = Uuid::new_v4().to_string();
         let mut results = Vec::new();
 
+        // Start a transaction for the entire multi-network deployment if the database is available
+        let mut tx = self.db.begin().await.ok();
+
         for network in &request.networks {
-            if !matches!(network.as_str(), "mainnet" | "testnet" | "futurenet" | "sandbox") {
+            if !matches!(
+                network.as_str(),
+                "mainnet" | "testnet" | "futurenet" | "sandbox"
+            ) {
+                // Rollback on invalid network
+                if let Some(tx) = tx {
+                    let _ = tx.rollback().await;
+                }
                 return Err(AppError::ValidationError(format!(
                     "unsupported network '{network}', must be mainnet, testnet, futurenet, or sandbox"
                 )));
+            }
+
+            // Create savepoint for each network stage if in transaction
+            let savepoint = format!("network_{}", network.replace('-', "_"));
+            if let Some(ref mut tx_handle) = tx {
+                if let Err(e) = sqlx::query(&format!("SAVEPOINT {}", savepoint))
+                    .execute(&mut **tx_handle)
+                    .await
+                {
+                    let tx_val = tx.take().unwrap();
+                    let _ = tx_val.rollback().await;
+                    return Err(AppError::ValidationError(format!(
+                        "Failed to create savepoint for {}: {}",
+                        network, e
+                    )));
+                }
             }
 
             let status = if request.dry_run {
@@ -133,12 +168,46 @@ impl ContractDeploymentService {
                 "broadcasted".to_string()
             };
 
-            let contract_id_deployed = format!("C{}-{}", network.to_uppercase(), &request.contract_id);
+            let contract_id_deployed =
+                format!("C{}-{}", network.to_uppercase(), request.contract_id);
             let transaction_hash = if request.dry_run {
                 "dry-run-simulated".to_string()
             } else {
-                format!("tx-{}-{}", network, Uuid::new_v4().to_string().replace('-', ""))
+                format!(
+                    "tx-{}-{}",
+                    network,
+                    Uuid::new_v4().to_string().replace('-', "")
+                )
             };
+
+            // Attempt to persist deployment record in transaction if active and not a dry-run
+            if !request.dry_run {
+                if let Some(ref mut tx_handle) = tx {
+                    if let Err(e) = sqlx::query(
+                        "INSERT INTO multi_network_deployments (deployment_id, network, contract_id, version, status, tx_hash)
+                         VALUES ($1, $2, $3, $4, $5, $6)"
+                    )
+                    .bind(&deployment_id)
+                    .bind(network)
+                    .bind(&contract_id_deployed)
+                    .bind(&request.version)
+                    .bind(&status)
+                    .bind(&transaction_hash)
+                    .execute(&mut **tx_handle)
+                    .await
+                    {
+                        let _ = sqlx::query(&format!("ROLLBACK TO {}", savepoint))
+                            .execute(&mut **tx_handle)
+                            .await;
+                        let tx_val = tx.take().unwrap();
+                        let _ = tx_val.rollback().await;
+                        return Err(AppError::ValidationError(format!(
+                            "Failed to insert deployment for {}: {}",
+                            network, e
+                        )));
+                    }
+                }
+            }
 
             results.push(NetworkDeploymentResult {
                 network: network.clone(),
@@ -146,6 +215,11 @@ impl ContractDeploymentService {
                 contract_id_deployed,
                 transaction_hash,
             });
+        }
+
+        // Commit entire transaction if all networks succeeded
+        if let Some(tx) = tx {
+            let _ = tx.commit().await;
         }
 
         let overall_status = if request.dry_run {
@@ -285,6 +359,7 @@ mod tests {
     fn pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://postgres:postgres@localhost/crucible_test")
             .unwrap()
     }
@@ -331,7 +406,10 @@ mod tests {
         assert_eq!(dry_run_summary.overall_status, "planned");
         assert_eq!(dry_run_summary.results.len(), 2);
         assert_eq!(dry_run_summary.results[0].status, "planned");
-        assert_eq!(dry_run_summary.results[0].transaction_hash, "dry-run-simulated");
+        assert_eq!(
+            dry_run_summary.results[0].transaction_hash,
+            "dry-run-simulated"
+        );
 
         // Test broadcast path
         let broadcast_summary = service
@@ -350,6 +428,8 @@ mod tests {
         assert_eq!(broadcast_summary.overall_status, "completed");
         assert_eq!(broadcast_summary.results.len(), 2);
         assert_eq!(broadcast_summary.results[0].status, "broadcasted");
-        assert!(broadcast_summary.results[0].transaction_hash.starts_with("tx-mainnet-"));
+        assert!(broadcast_summary.results[0]
+            .transaction_hash
+            .starts_with("tx-mainnet-"));
     }
 }

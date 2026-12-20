@@ -1,5 +1,8 @@
 name: CI
 
+# The backend is verified by .github/workflows/backend-ci.yml (tests, clippy,
+# formatting and SQLx offline/migrated-database builds); keep it excluded here.
+
 on:
   push:
     branches: [ "main" ]
@@ -19,9 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.91.0
+      - uses: dtolnay/rust-toolchain@1.91.0
       - run: cargo check --workspace --exclude backend
 
   test:
@@ -31,6 +32,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace --exclude backend
+
+  clippy:
+    name: cargo clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo clippy --workspace --exclude backend -- -D warnings
 
   test-snapshots:
     name: cargo test (snapshots)
@@ -46,5 +55,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace --exclude backend --features full
+      - run: cargo test --workspace --exclude backend --all-features
 

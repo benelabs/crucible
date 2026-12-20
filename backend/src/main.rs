@@ -23,13 +23,9 @@ use backend::api::handlers::ws::ws_dashboard_handler;
 use utoipa::OpenApi;
 
 use backend::{
-    api::handlers::{contracts, dashboard, errors, profiling, sandbox, stellar},
-    api::middleware::logging::logging_middleware,
-    app_state::{build_application_states, ApplicationStates, SharedServices},
-    config::{
-        reload::{handle_get_config, handle_reload, ConfigManager},
-        AppConfig, Environment,
-    },
+    api::handlers::{dashboard, profiling},
+    app_state::{build_application_states, SharedServices},
+    config::{reload::ConfigManager, AppConfig, Environment},
     jobs::{monitor_transaction, TransactionMonitorJob},
     router::build_router,
     services::audit,
@@ -38,7 +34,7 @@ use backend::{
         error_recovery::ErrorManager,
         log_aggregator::LogAggregator,
         log_alerts::AlertManager,
-        sandbox::ContractSandboxService,
+        sandbox::{ContractSandboxService, SandboxBudget, SandboxLimits},
         sys_metrics::MetricsExporter,
         tracing::{TracingConfig, TracingService},
     },
@@ -61,10 +57,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use tower_http::{
-    cors::{AllowOrigin, Any, CorsLayer},
-    trace::TraceLayer,
-};
 use tracing::info_span;
 
 /// OpenAPI document served at `/swagger-ui`.
@@ -75,6 +67,7 @@ use tracing::info_span;
         profiling::get_health,
         dashboard::get_dashboard_metrics,
         dashboard::get_contract_stats,
+        dashboard::get_batch_contract_stats,
         audit::list_audit_reports,
         audit::get_audit_report,
     ),
@@ -83,14 +76,20 @@ use tracing::info_span;
         profiling::HealthResponse,
         dashboard::DashboardMetrics,
         dashboard::ContractStats,
+        dashboard::BatchContractStatsRequest,
+        dashboard::BatchContractStatsResponse,
         audit::AuditEventRecord,
         audit::AuditEventRequest,
+        backend::api::errors::ErrorResponse,
+        SandboxLimits,
+        SandboxBudget,
     )),
     tags(
         (name = "profiling", description = "Performance and health monitoring endpoints"),
         (name = "dashboard", description = "Dashboard metrics and analytics endpoints")
     )
 )]
+#[allow(dead_code)]
 struct ApiDoc;
 
 #[tokio::main]
@@ -144,12 +143,16 @@ async fn run() -> anyhow::Result<()> {
     let alert_manager = Arc::new(AlertManager::new());
     let (log_aggregator, log_receiver) = LogAggregator::new();
     let log_aggregator = Arc::new(log_aggregator);
-    let sandbox_service = Arc::new(ContractSandboxService::default());
-    let contract_benchmark_service = Arc::new(ContractBenchmarkService::new());
+    let sandbox_service = Arc::new(ContractSandboxService::new(config.sandbox));
+    let contract_benchmark_service = Arc::new(ContractBenchmarkService::with_db(db_pool.clone()));
     let config_manager = Arc::new(ConfigManager::new(config.clone()));
 
-    tokio::spawn(MetricsExporter::run_collector(metrics_exporter.clone()));
-    tokio::spawn(LogAggregator::run_worker(log_receiver));
+    let shutdown_coordinator = Arc::new(backend::workers::ShutdownCoordinator::new());
+
+    let collector_handle = tokio::spawn(MetricsExporter::run_collector(metrics_exporter.clone()));
+    let aggregator_handle = tokio::spawn(LogAggregator::run_worker(log_receiver));
+    shutdown_coordinator.register(collector_handle).await;
+    shutdown_coordinator.register(aggregator_handle).await;
 
     let conn = backend::db::redis::connect_with_retry(&redis_client, &config.redis)
         .await
@@ -168,7 +171,7 @@ async fn run() -> anyhow::Result<()> {
         .await
         .context("connecting to Redis for the health queue")?;
 
-    let health_state = backend::api::handlers::health::HealthState {
+    let _health_state = backend::api::handlers::health::HealthState {
         db: db_pool.clone(),
         cache: health_cache,
         queue: health_queue,
@@ -186,6 +189,8 @@ async fn run() -> anyhow::Result<()> {
 
     let states = build_application_states(db_pool.clone(), redis_client.clone(), &shared_services);
 
+    let drain_tracker = Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
+
     let app = build_router(
         states,
         config_manager,
@@ -193,7 +198,11 @@ async fn run() -> anyhow::Result<()> {
         redis_client.clone(),
         sandbox_service,
         &config,
-    );
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        drain_tracker.clone(),
+        backend::api::middleware::graceful_shutdown::graceful_shutdown_middleware,
+    ));
 
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port)
         .parse()

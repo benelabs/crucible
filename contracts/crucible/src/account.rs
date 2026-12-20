@@ -12,10 +12,6 @@
 use crate::env::{MockEnv, Stroops};
 use crate::token::MockToken;
 use soroban_sdk::Address;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Global counter for generating unique unnamed account identifiers.
-static UNNAMED_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A handle to a Soroban account used in tests.
 #[derive(Clone)]
@@ -54,8 +50,26 @@ impl AccountHandle {
     }
 
     /// Returns the account's balance in a given token.
+    ///
+    /// Equivalent to `token.balance(&account.address())` — both query the
+    /// same underlying token contract storage on the shared [`MockEnv`], so
+    /// either form reflects the live balance, including amounts minted via
+    /// [`MockToken::mint`](crate::token::MockToken::mint) after the account
+    /// was created. Prefer this method when you already hold an
+    /// `AccountHandle` and want to avoid re-deriving the address; prefer
+    /// `token.balance(..)` when you only have the address.
     pub fn token_balance(&self, token: &MockToken) -> i128 {
         token.balance(&self.address)
+    }
+
+    /// Returns this account's current sequential transaction nonce.
+    pub fn nonce(&self) -> u64 {
+        self.mock_env.account_nonce(&self.address)
+    }
+
+    /// Returns this account's current nonce and advances it by `1`.
+    pub fn next_nonce(&self) -> u64 {
+        self.mock_env.next_nonce(&self.address)
     }
 }
 
@@ -94,11 +108,12 @@ pub struct AccountBuilder<'env> {
 impl<'env> AccountBuilder<'env> {
     /// Creates a new `AccountBuilder` for the given environment.
     ///
-    /// The default name is auto-generated as `"unnamed_<N>"` using a global
-    /// atomic counter, preventing collisions when multiple unnamed accounts
-    /// are built in the same test run.
+    /// The default name is auto-generated as `"unnamed_<N>"` using a counter
+    /// owned by the `MockEnv`, preventing collisions when multiple unnamed
+    /// accounts are built in the same environment without sharing state
+    /// across parallel tests.
     pub fn new(env: &'env MockEnv) -> Self {
-        let id = UNNAMED_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = env.next_unnamed_account_id();
         Self {
             env,
             name: format!("unnamed_{}", id),
@@ -120,7 +135,15 @@ impl<'env> AccountBuilder<'env> {
     }
 
     /// Funds the account with the given amount of a specific token.
+    ///
+    /// # Panics
+    /// Panics if `amount` is negative.
     pub fn fund_token(mut self, token: &'env MockToken, amount: i128) -> Self {
+        assert!(
+            amount >= 0,
+            "Token funding amount cannot be negative: {}",
+            amount
+        );
         self.token_balances.push((token, amount));
         self
     }
@@ -145,10 +168,7 @@ impl<'env> AccountBuilder<'env> {
         }
 
         let name = if self.name.is_empty() {
-            format!(
-                "unnamed_{}",
-                UNNAMED_COUNTER.fetch_add(1, Ordering::Relaxed)
-            )
+            format!("unnamed_{}", self.env.next_unnamed_account_id())
         } else {
             self.name.clone()
         };
@@ -175,6 +195,34 @@ mod tests {
 
         assert_eq!(alice.xlm_balance(), Stroops::xlm(100).as_stroops());
         assert_eq!(bob.xlm_balance(), Stroops::xlm(50).as_stroops());
+    }
+
+    #[test]
+    fn test_mock_env_create_accounts_funds_and_registers_batch() {
+        let env = MockEnv::default();
+        let accounts =
+            env.create_accounts([("alice", Stroops::xlm(100)), ("bob", Stroops::xlm(50))]);
+
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].name(), "alice");
+        assert_eq!(accounts[0].xlm_balance(), Stroops::xlm(100).as_stroops());
+        assert_eq!(accounts[1].name(), "bob");
+        assert_eq!(accounts[1].xlm_balance(), Stroops::xlm(50).as_stroops());
+        assert_eq!(env.account("alice").address(), accounts[0].address());
+        assert_eq!(env.account("bob").address(), accounts[1].address());
+    }
+
+    #[test]
+    fn test_mock_env_create_accounts_rejects_duplicate_batch_before_creation() {
+        let env = MockEnv::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.create_accounts([("alice", Stroops::xlm(100)), ("alice", Stroops::xlm(50))])
+        }));
+
+        assert!(result.is_err());
+        let accounts = env.create_accounts([("alice", Stroops::xlm(100))]);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].xlm_balance(), Stroops::xlm(100).as_stroops());
     }
 
     #[test]
@@ -241,6 +289,34 @@ mod tests {
         // Should be retrievable from env
         let charlie_ref = env.account("charlie");
         assert_eq!(charlie_ref.address(), charlie.address());
+    }
+
+    #[test]
+    fn test_token_balance_reflects_mint_after_account_creation() {
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::xlm(1_000))
+            .build();
+
+        let usdc = MockToken::new(&env, "USDC", 6);
+        let alice = env.account("alice");
+
+        // Mint happens after the account handle already exists.
+        usdc.mint(&alice.address(), 5_000_000);
+
+        assert_eq!(alice.token_balance(&usdc), 5_000_000);
+        // Both query paths must agree.
+        assert_eq!(usdc.balance(&alice.address()), 5_000_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "Token funding amount cannot be negative")]
+    fn test_fund_token_rejects_negative_amount() {
+        let env = MockEnv::builder().build();
+        let usdc = MockToken::new(&env, "USDC", 6);
+        let _ = AccountBuilder::new(&env)
+            .name("bad")
+            .fund_token(&usdc, -1)
+            .build();
     }
 
     #[test]

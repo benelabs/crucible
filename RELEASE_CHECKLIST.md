@@ -64,6 +64,7 @@ cargo build --package crucible --target wasm32-unknown-unknown
 - Ensure the release branch is green in CI.
 - Confirm that the branch, workflow, and any release automation are configured for the intended release type.
 - If the repository uses GitHub Actions for tags or releases, confirm the workflow will trigger for the planned tag.
+- Create release tags through the **Release Prerequisites** workflow (`workflow_dispatch`) against the prepared release commit, providing the intended `v`-prefixed tag. It checks the workspace and backend versions, changelog entry, version increase from the previous release, and documentation hygiene before creating and pushing the tag. A manually pushed `v*` tag also runs the checks as a backstop, but cannot be blocked after creation.
 
 ## 7. Review docs and examples
 

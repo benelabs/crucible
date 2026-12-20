@@ -15,6 +15,8 @@ import { TransactionTimeTravelDebugger } from './components/TransactionTimeTrave
 import { ContractDocumentationViewer } from './components/ContractDocumentationViewer';
 import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { ThemeToggle } from './components/ThemeToggle';
+import { ServiceErrorNotice } from './components/ServiceErrorNotice';
+import { failureFromNetworkError, failureFromResponse, type ServiceFailure } from './serviceFailure';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
@@ -40,11 +42,13 @@ function App() {
   const [compileCode, setCompileCode] = useState(`// Paste Soroban smart contract source here\nuse soroban_sdk::{contract, contractimpl, Env};\n\n#[contract]\npub struct IncrementContract;\n\n#[contractimpl]\nimpl IncrementContract {\n    pub fn increment(env: Env) -> u32 {\n        let mut count: u32 = env.storage().instance().get(&"count").unwrap_or(0);\n        count += 1;\n        env.storage().instance().set(&"count", &count);\n        count\n    }\n}`);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<any>(null);
+  const [compileError, setCompileError] = useState<ServiceFailure | null>(null);
 
   // Dependency analyzer state
   const [cargoToml, setCargoToml] = useState(`[package]\nname = "my-soroban-contract"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsoroban-sdk = "25.0.0"\nserde = { version = "1.0", features = ["derive"] }\nvulnerable-crate = "0.4.2" # triggers security warning`);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeResult, setAnalyzeResult] = useState<any>(null);
+  const [analyzeError, setAnalyzeError] = useState<ServiceFailure | null>(null);
 
   // Command palette + global shortcut state
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -52,20 +56,21 @@ function App() {
   const handleCompile = async () => {
     setCompiling(true);
     setCompileResult(null);
+    setCompileError(null);
     try {
       const response = await fetch('http://localhost:3000/api/v1/contracts/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectName: compileProjName, sourceCode: compileCode })
       });
-      const data = await response.json();
-      if (data.status === 'success') {
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.status === 'success') {
         setCompileResult(data.data);
       } else {
-        setCompileResult({ status: 'failed', logs: data.error || 'Server compilation error' });
+        setCompileError(response.ok ? { httpStatus: null, message: data?.error || 'Server compilation error' } : failureFromResponse(response.status, data));
       }
-    } catch (e: any) {
-      setCompileResult({ status: 'failed', logs: `Connection error: ${e.message}` });
+    } catch (e) {
+      setCompileError(failureFromNetworkError(e));
     } finally {
       setCompiling(false);
     }
@@ -74,20 +79,22 @@ function App() {
   const handleAnalyze = async () => {
     setAnalyzing(true);
     setAnalyzeResult(null);
+    setAnalyzeError(null);
     try {
       const response = await fetch('http://localhost:3000/api/v1/contracts/analyze-dependencies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cargoToml })
       });
-      const data = await response.json();
-      if (data.status === 'success') {
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.status === 'success') {
         setAnalyzeResult(data.data);
       } else {
-        setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
+        // A failed analysis must never look like a clean scan: keep it in its own error state.
+        setAnalyzeError(response.ok ? { httpStatus: null, message: data?.error || 'Dependency analysis failed' } : failureFromResponse(response.status, data));
       }
     } catch (e) {
-      setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
+      setAnalyzeError(failureFromNetworkError(e));
     } finally {
       setAnalyzing(false);
     }
@@ -301,7 +308,10 @@ function App() {
 
               <div className="terminal-side glass-panel" data-testid="compiler-result">
                 <h3>Build Output Logs</h3>
-                {compileResult ? (
+                {compileError && (
+                  <ServiceErrorNotice title="Compilation request failed" failure={compileError} testId="compiler-error" />
+                )}
+                {!compileError && compileResult ? (
                   <div className="build-output-wrapper">
                     <div className="build-metrics-row">
                       <div className="metric-pill">
@@ -322,7 +332,7 @@ function App() {
                     )}
                     <pre className="terminal-log-output">{compileResult.logs}</pre>
                   </div>
-                ) : (
+                ) : !compileError && (
                   <div className="terminal-empty-state">
                     <Settings size={32} />
                     <p>Trigger contract compilation to inspect console logs and compilation results.</p>
@@ -368,7 +378,10 @@ function App() {
 
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">
                 <h3>Vulnerability & Audit Report</h3>
-                {analyzeResult ? (
+                {analyzeError && (
+                  <ServiceErrorNotice title="Dependency analysis failed. No audit result is available." failure={analyzeError} testId="analyzer-error" />
+                )}
+                {!analyzeError && analyzeResult ? (
                   <div className="audit-output-wrapper">
                     <div className="audit-metrics-row">
                       <div className="metric-pill">
@@ -394,7 +407,7 @@ function App() {
                       ))}
                     </div>
                   </div>
-                ) : (
+                ) : !analyzeError && (
                   <div className="terminal-empty-state">
                     <Settings size={32} />
                     <p>Load cargo descriptor file above and run analysis audit.</p>

@@ -555,3 +555,32 @@
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+
+.service-error-notice {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid #ef4444;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+}
+
+.service-error-notice strong {
+  display: block;
+  color: #fca5a5;
+}
+
+.service-error-notice__status {
+  display: inline-block;
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.service-error-notice p {
+  margin: 0.35rem 0 0;
+  word-break: break-word;
+}

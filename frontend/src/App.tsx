@@ -53,19 +53,15 @@ function App() {
     setCompiling(true);
     setCompileResult(null);
     try {
-      const response = await fetch('http://localhost:3000/api/v1/contracts/compile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectName: compileProjName, sourceCode: compileCode })
-      });
-      const data = await response.json();
+      const data = await compileContract({ projectName: compileProjName, sourceCode: compileCode });
       if (data.status === 'success') {
         setCompileResult(data.data);
       } else {
-        setCompileResult({ status: 'failed', logs: data.error || 'Server compilation error' });
+        setCompileResult({ status: 'failed', logs: 'Server compilation error' });
       }
-    } catch (e: any) {
-      setCompileResult({ status: 'failed', logs: `Connection error: ${e.message}` });
+    } catch (e) {
+      const msg = e instanceof ApiError ? `API error ${e.status}` : e instanceof Error ? e.message : 'Connection error';
+      setCompileResult({ status: 'failed', logs: msg });
     } finally {
       setCompiling(false);
     }
@@ -75,18 +71,13 @@ function App() {
     setAnalyzing(true);
     setAnalyzeResult(null);
     try {
-      const response = await fetch('http://localhost:3000/api/v1/contracts/analyze-dependencies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cargoToml })
-      });
-      const data = await response.json();
+      const data = await analyzeDependencies({ cargoToml });
       if (data.status === 'success') {
         setAnalyzeResult(data.data);
       } else {
         setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
       }
-    } catch (e) {
+    } catch {
       setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
     } finally {
       setAnalyzing(false);
@@ -127,7 +118,7 @@ function App() {
     <div className="app-container">
       <header className="app-header">
         <div className="header-brand">
-          <h1>{t('app.title', 'Crucible')} Developer Portal</h1>
+          <h1>{t('app.title', { defaultValue: 'Crucible' })} Developer Portal</h1>
           <div className="header-badge">Soroban Toolchain</div>
           <LanguageSwitcher />
           <ThemeToggle />

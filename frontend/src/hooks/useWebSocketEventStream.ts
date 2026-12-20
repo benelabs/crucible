@@ -27,7 +27,10 @@ export interface UseWebSocketEventStreamReturn {
   clearEvents: () => void;
 }
 
-const DEFAULT_WS_URL = 'wss://soroban-rpc.mainnet.stellar.org/ws/events';
+// Configurable per environment. Set VITE_WS_URL in .env to override.
+const DEFAULT_WS_URL =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_WS_URL) ||
+  'wss://soroban-rpc.mainnet.stellar.org/ws/events';
 
 export const useWebSocketEventStream = (
   config: SubscriptionConfig = {}
@@ -121,16 +124,27 @@ export const useWebSocketEventStream = (
       ws.onmessage = (event) => {
         if (isPausedRef.current) return;
 
+        let parsed: unknown;
         try {
-          const parsed = JSON.parse(event.data);
-          if (parsed.type === 'event' && parsed.data) {
-            const newEvent: ContractEvent = parsed.data;
-            setEvents((prev) => [newEvent, ...prev].slice(0, 100));
-          } else if (Array.isArray(parsed)) {
-            setEvents((prev) => [...parsed, ...prev].slice(0, 100));
-          }
+          parsed = JSON.parse(event.data as string);
         } catch {
-          // If raw event object is received
+          console.warn('[WS] Received non-JSON message; dropping.');
+          return;
+        }
+
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          (parsed as Record<string, unknown>).type === 'event' &&
+          (parsed as Record<string, unknown>).data !== undefined
+        ) {
+          const newEvent = (parsed as Record<string, unknown>).data as ContractEvent;
+          setEvents((prev) => [newEvent, ...prev].slice(0, 100));
+        } else if (Array.isArray(parsed)) {
+          setEvents((prev) => [...(parsed as ContractEvent[]), ...prev].slice(0, 100));
+        } else {
+          console.warn('[WS] Unexpected message shape; dropping.', parsed);
         }
       };
 

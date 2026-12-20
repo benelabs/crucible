@@ -65,28 +65,36 @@ impl Duration {
     /// Creates a duration from minutes.
     pub fn minutes(minutes: u64) -> Self {
         Self {
-            seconds: minutes * 60,
+            seconds: minutes
+                .checked_mul(60)
+                .unwrap_or_else(|| panic!("Duration::minutes overflow for minutes={minutes}")),
         }
     }
 
     /// Creates a duration from hours.
     pub fn hours(hours: u64) -> Self {
         Self {
-            seconds: hours * 60 * 60,
+            seconds: hours
+                .checked_mul(3_600)
+                .unwrap_or_else(|| panic!("Duration::hours overflow for hours={hours}")),
         }
     }
 
     /// Creates a duration from days.
     pub fn days(days: u64) -> Self {
         Self {
-            seconds: days * 24 * 60 * 60,
+            seconds: days
+                .checked_mul(86_400)
+                .unwrap_or_else(|| panic!("Duration::days overflow for days={days}")),
         }
     }
 
     /// Creates a duration from weeks.
     pub fn weeks(weeks: u64) -> Self {
         Self {
-            seconds: weeks * 7 * 24 * 60 * 60,
+            seconds: weeks
+                .checked_mul(604_800)
+                .unwrap_or_else(|| panic!("Duration::weeks overflow for weeks={weeks}")),
         }
     }
 
@@ -1062,7 +1070,12 @@ impl MockEnv {
 
         let info = self.inner.ledger().get();
         self.inner.ledger().set(soroban_sdk::testutils::LedgerInfo {
-            sequence_number: info.sequence_number + n,
+            sequence_number: info.sequence_number.checked_add(n).unwrap_or_else(|| {
+                panic!(
+                    "MockEnv::advance_sequence overflow for sequence_number={} and n={n}",
+                    info.sequence_number
+                )
+            }),
             timestamp: info.timestamp,
             protocol_version: info.protocol_version,
             base_reserve: info.base_reserve,
@@ -2701,6 +2714,68 @@ mod time_advance_tests {
 
     const JAN_31_2024: u64 = 1_706_704_245;
     const MAR_15_2024: u64 = 1_710_489_600;
+
+    #[test]
+    fn duration_minutes_accept_max_without_overflow() {
+        let minutes = u64::MAX / 60;
+        assert_eq!(Duration::minutes(minutes).as_seconds(), minutes * 60);
+    }
+
+    #[test]
+    #[should_panic(expected = "Duration::minutes overflow")]
+    fn duration_minutes_reports_overflow() {
+        Duration::minutes(u64::MAX / 60 + 1);
+    }
+
+    #[test]
+    fn duration_hours_accept_max_without_overflow() {
+        let hours = u64::MAX / 3_600;
+        assert_eq!(Duration::hours(hours).as_seconds(), hours * 3_600);
+    }
+
+    #[test]
+    #[should_panic(expected = "Duration::hours overflow")]
+    fn duration_hours_reports_overflow() {
+        Duration::hours(u64::MAX / 3_600 + 1);
+    }
+
+    #[test]
+    fn duration_days_accept_max_without_overflow() {
+        let days = u64::MAX / 86_400;
+        assert_eq!(Duration::days(days).as_seconds(), days * 86_400);
+    }
+
+    #[test]
+    #[should_panic(expected = "Duration::days overflow")]
+    fn duration_days_reports_overflow() {
+        Duration::days(u64::MAX / 86_400 + 1);
+    }
+
+    #[test]
+    fn duration_weeks_accept_max_without_overflow() {
+        let weeks = u64::MAX / 604_800;
+        assert_eq!(Duration::weeks(weeks).as_seconds(), weeks * 604_800);
+    }
+
+    #[test]
+    #[should_panic(expected = "Duration::weeks overflow")]
+    fn duration_weeks_reports_overflow() {
+        Duration::weeks(u64::MAX / 604_800 + 1);
+    }
+
+    #[test]
+    fn advance_sequence_accepts_max_without_overflow() {
+        let env = MockEnv::builder().at_sequence(u32::MAX - 1).build();
+        env.advance_sequence(1);
+        assert_eq!(env.ledger_sequence(), u32::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "MockEnv::advance_sequence overflow")]
+    fn advance_sequence_reports_overflow() {
+        let env = MockEnv::builder().at_sequence(u32::MAX).build();
+        env.advance_sequence(1);
+    }
 
     #[test]
     fn advance_time_by_months_updates_ledger() {

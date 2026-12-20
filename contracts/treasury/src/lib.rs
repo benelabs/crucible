@@ -32,6 +32,8 @@ pub enum ContractError {
     DuplicateAdmin = 7,
     /// Reentrancy guard triggered - reentrant call forbidden.
     ReentrancyGuardLocked = 8,
+    /// A signer address was listed more than once in a withdrawal.
+    DuplicateSigner = 9,
 }
 
 #[contract]
@@ -133,8 +135,14 @@ impl Treasury {
 
         // Require authorization from every signer before checking quorum.
         // This prevents passing arbitrary admin addresses without real signatures.
+        let mut seen_signers = Vec::new(&env);
         for s in signers.iter() {
             s.require_auth();
+            if seen_signers.iter().any(|seen| seen == s) {
+                Self::unlock_guard(&env);
+                panic_with_error!(&env, ContractError::DuplicateSigner);
+            }
+            seen_signers.push_back(s);
         }
 
         // Verify quorum
@@ -160,9 +168,10 @@ impl Treasury {
             Self::unlock_guard(&env);
             panic_with_error!(&env, ContractError::InsufficientBalance);
         }
+        token::Client::new(&env, &token).transfer(&treasury_addr, &to, &amount);
+
         let new_balance = current - amount;
         balances.set(key.clone(), new_balance);
-        // Transfer to destination (mock token handles actual credit; here we just emit event)
         env.storage().instance().set(&DataKey::Balances, &balances);
         env.events()
             .publish((symbol_short!("withdraw"),), (to, token, amount));

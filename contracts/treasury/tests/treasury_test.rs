@@ -69,6 +69,59 @@ fn test_successful_withdraw_with_quorum_auth() {
     client.withdraw(&admin1, &token_addr, &400, &signers);
 
     assert_eq!(client.balance_of(&treasury_id, &token_addr), 600);
+    assert_eq!(sac.balance(&treasury_id), 600);
+    assert_eq!(sac.balance(&admin1), 400);
+}
+
+#[test]
+fn test_withdraw_rejects_duplicate_signer() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (treasury_id, admin1, _) = deploy_treasury(&env);
+    let client = treasury::TreasuryClient::new(&env, &treasury_id);
+    let (token_addr, _) = create_token(&env);
+    let sac = token::StellarAssetClient::new(&env, &token_addr);
+    sac.mint(&admin1, &1_000);
+    client.deposit(&admin1, &token_addr, &1_000);
+
+    let mut signers = Vec::new(&env);
+    signers.push_back(admin1.clone());
+    signers.push_back(admin1.clone());
+
+    assert!(client
+        .try_withdraw(&admin1, &token_addr, &400, &signers)
+        .is_err());
+    assert_eq!(client.balance_of(&treasury_id, &token_addr), 1_000);
+    assert_eq!(sac.balance(&treasury_id), 1_000);
+    assert_eq!(sac.balance(&admin1), 0);
+}
+
+#[test]
+fn test_withdraw_failed_token_transfer_preserves_accounting() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (treasury_id, admin1, admin2) = deploy_treasury(&env);
+    let client = treasury::TreasuryClient::new(&env, &treasury_id);
+    let (token_addr, _) = create_token(&env);
+    let sac = token::StellarAssetClient::new(&env, &token_addr);
+    sac.mint(&admin1, &1_000);
+    client.deposit(&admin1, &token_addr, &1_000);
+
+    // Create a mismatch so the treasury's subsequent token transfer reverts.
+    sac.transfer(&treasury_id, &admin2, &1_000);
+
+    let mut signers = Vec::new(&env);
+    signers.push_back(admin1);
+    signers.push_back(admin2.clone());
+
+    assert!(client
+        .try_withdraw(&admin2, &token_addr, &400, &signers)
+        .is_err());
+    assert_eq!(client.balance_of(&treasury_id, &token_addr), 1_000);
+    assert_eq!(sac.balance(&treasury_id), 0);
+    assert_eq!(sac.balance(&admin2), 1_000);
 }
 
 #[test]

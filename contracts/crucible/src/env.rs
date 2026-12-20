@@ -736,8 +736,8 @@ impl MockEnv {
 
     /// Enable mock authorization for the duration of a closure, then clear it.
     ///
-    /// After `f` returns, `mock_auths(&[])` is called so that subsequent
-    /// `require_auth()` calls are enforced normally.
+    /// After `f` returns or unwinds, `mock_auths(&[])` is called so that
+    /// subsequent `require_auth()` calls are enforced normally.
     ///
     /// # Example
     /// ```rust,ignore
@@ -750,10 +750,8 @@ impl MockEnv {
     where
         F: FnOnce() -> T,
     {
-        self.inner.mock_all_auths();
-        let result = f();
-        self.inner.mock_auths(&[]);
-        result
+        let _guard = self.mock_all_auths_scoped();
+        f()
     }
 
     /// Returns an RAII guard that enables mock authorization until dropped.
@@ -770,10 +768,7 @@ impl MockEnv {
     /// } // guard dropped — auth restored
     /// ```
     pub fn mock_all_auths_scoped(&self) -> MockAuthGuard {
-        self.inner.mock_all_auths();
-        MockAuthGuard {
-            env: self.inner.clone(),
-        }
+        MockAuthGuard::new(&self.inner)
     }
 
     /// Set explicit mock authorizations for subsequent contract calls.
@@ -1962,6 +1957,13 @@ pub struct MockAuthGuard {
     env: Env,
 }
 
+impl MockAuthGuard {
+    pub(crate) fn new(env: &Env) -> Self {
+        env.mock_all_auths();
+        Self { env: env.clone() }
+    }
+}
+
 impl Drop for MockAuthGuard {
     fn drop(&mut self) {
         self.env.mock_auths(&[]);
@@ -2803,6 +2805,20 @@ mod auth_scope_tests {
             auths.is_empty(),
             "auth bypass must be cleared after with_mock_all_auths"
         );
+    }
+
+    #[test]
+    fn with_mock_all_auths_clears_during_unwind() {
+        extern crate std;
+        use std::panic;
+
+        let env = MockEnv::default();
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            env.with_mock_all_auths(|| panic!("test panic"));
+        }));
+
+        assert!(result.is_err());
+        assert!(env.inner().auths().is_empty());
     }
 
     #[test]

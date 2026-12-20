@@ -21,5 +21,4 @@ allowed_origins = ["*"]
 
 [observability]
 log_level = "info"
-tracing_endpoint = "http://localhost:4318/v1/traces"
 enable_metrics = false

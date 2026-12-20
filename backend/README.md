@@ -701,7 +701,10 @@ otel.kind = "internal"
 
 | Variable | Default | Description |
 |---|---|---|
-| `APP_OBSERVABILITY__TRACING_ENDPOINT` | `http://localhost:4318/v1/traces` | OTLP HTTP traces endpoint |
+| `APP_SERVER__REQUEST_TIMEOUT_MS` | `30000` ms (from TOML) | Request-processing and HTTP/1 header-read timeout; expired requests receive HTTP 408. |
+| `APP_SERVER__MAX_CONNECTIONS` | From environment-specific TOML | Maximum simultaneously accepted TCP connections. |
+| `APP_SERVER__MAX_BODY_SIZE` | `10485760` bytes (10 MiB) | Maximum body size accepted by Axum body extractors. |
+| `APP_OBSERVABILITY__TRACING_ENDPOINT` | Development: `http://localhost:4318/v1/traces`; otherwise required | OTLP HTTP traces endpoint. Production and staging must set an explicit collector URL. |
 | `APP_ENV` | `development` | Environment (development, staging, production) |
 | `RUST_LOG` | `info,crucible=debug` | Log level filter |
 
@@ -1013,6 +1016,9 @@ If `APP_ENV` is omitted, the application safely defaults to `development` and em
 |---|---|---|---|---|
 | `APP_ENV` | String | `development` | Yes | Defines the execution environment. |
 | `APP_SERVER__PORT` | Integer | (from TOML) | No | HTTP server listen port. |
+| `APP_SERVER__REQUEST_TIMEOUT_MS` | Integer | `30000` ms (from TOML) | No | Request-processing and HTTP/1 header-read timeout; expired requests receive HTTP 408. |
+| `APP_SERVER__MAX_CONNECTIONS` | Integer | From environment-specific TOML | No | Maximum simultaneously accepted TCP connections. |
+| `APP_SERVER__MAX_BODY_SIZE` | Integer | `10485760` bytes (10 MiB) | No | Maximum body size accepted by Axum body extractors. |
 | `APP_SERVER__TLS__CERT_PATH` | String | None | Yes | Path to the TLS certificate chain. |
 | `APP_SERVER__TLS__KEY_PATH` | String | None | Yes | Path to the TLS private key. **(SENSITIVE)** |
 | `APP_DATABASE__URL` | String | None | Yes | PostgreSQL connection string. **(SENSITIVE)** |
@@ -1020,7 +1026,7 @@ If `APP_ENV` is omitted, the application safely defaults to `development` and em
 | `APP_REDIS__URL` | String | None | Yes | Redis connection string. **(SENSITIVE)** |
 | `APP_REDIS__JOB_QUEUE_URL` | String | Falls back to URL | No | Separate Redis instance for the job queue. **(SENSITIVE)** |
 | `APP_OBSERVABILITY__LOG_LEVEL` | String | (from TOML) | No | Logging verbosity (e.g., `info`, `warn`, `debug`). |
-| `APP_OBSERVABILITY__TRACING_ENDPOINT` | String | `http://localhost:4318/v1/traces` | No | OTLP HTTP traces endpoint for Jaeger or an OpenTelemetry Collector. |
+| `APP_OBSERVABILITY__TRACING_ENDPOINT` | String | Development: `http://localhost:4318/v1/traces`; otherwise required | Yes outside development | OTLP HTTP traces endpoint for Jaeger or an OpenTelemetry Collector. |
 
 ### How to Add a New Configuration Field
 

@@ -1,8 +1,8 @@
 //! Standardized error response structures and response helpers for the Crucible API.
 
 use axum::{
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    http::{StatusCode, Uri},
+    response::{Html, IntoResponse, Response},
     Json,
 };
 use serde::Serialize;
@@ -28,11 +28,19 @@ pub fn make_error_response(status: StatusCode, code: &str, message: &str) -> Res
         .into_response()
 }
 
-/// A fallback handler returning a standardized 404 JSON response.
-pub async fn api_fallback() -> impl IntoResponse {
-    make_error_response(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "The requested resource was not found",
-    )
+/// Return JSON errors for API paths and an HTML page for unmatched browser paths.
+pub async fn api_fallback(uri: Uri) -> Response {
+    if uri.path() == "/api" || uri.path().starts_with("/api/") {
+        make_error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The requested resource was not found",
+        )
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Html("<!doctype html><html><body><h1>404 Not Found</h1></body></html>"),
+        )
+            .into_response()
+    }
 }

@@ -558,6 +558,7 @@
 
 /* Loading, empty and error states for the compiler and dependency analyzer panels */
 .panel-status {
+  color: #f3f4f6;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -578,6 +579,7 @@
 }
 
 .panel-status-message {
+  color: #fecaca;
   font-family: monospace;
   white-space: pre-wrap;
   word-break: break-word;

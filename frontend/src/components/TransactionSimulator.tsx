@@ -15,9 +15,9 @@ import {
   Layers,
   ChevronDown
 } from 'lucide-react';
-import { 
-  useTransactionSimulator, 
-  CONTRACT_TEMPLATES, 
+import {
+  useTransactionSimulator,
+  CONTRACT_TEMPLATES,
   MOCK_ACCOUNTS
 } from './useTransactionSimulator';
 import './TransactionSimulator.css';
@@ -40,6 +40,17 @@ export const TransactionSimulator: React.FC = () => {
     handleEnvChange,
     resetConfig,
     runSimulation,
+    wasmBase64Input,
+    setWasmBase64Input,
+    realFunctionName,
+    setRealFunctionName,
+    argsXdrInput,
+    setArgsXdrInput,
+    isRealSimulating,
+    realSimulationResult,
+    realSimulationError,
+    runRealSimulation,
+    cancelRealSimulation,
   } = useTransactionSimulator();
 
   const [isEnvOpen, setIsEnvOpen] = useState(false);
@@ -85,10 +96,163 @@ export const TransactionSimulator: React.FC = () => {
         </button>
       </div>
 
+      {/* REAL SANDBOX EXECUTION — calls the real backend's POST /api/v1/sandbox/execute. */}
+      <div className="glass-panel" data-testid="real-sandbox-panel" style={{ marginBottom: '24px', padding: '20px' }}>
+        <h3 className="section-title">Real Sandbox Execution</h3>
+        <p className="input-desc" style={{ marginBottom: '14px' }}>
+          Executes against the real backend sandbox (<code>POST /api/v1/sandbox/execute</code>), not a client-side mock.
+          The sandbox only accepts a compiled WASM module and ScVal-encoded argument XDR — there is currently no endpoint
+          that hands compiled WASM bytes back to this frontend (the compiler tab only returns a hash) and no client-side
+          XDR encoder is wired up yet, so paste these values in by hand for now.
+        </p>
+
+        <div className="form-group">
+          <label htmlFor="real-wasm-input">WASM module (base64)</label>
+          <textarea
+            id="real-wasm-input"
+            className="text-input"
+            style={{ width: '100%', minHeight: '72px', fontFamily: 'monospace', fontSize: '0.75rem' }}
+            value={wasmBase64Input}
+            onChange={(e) => setWasmBase64Input(e.target.value)}
+            placeholder="Base64-encoded compiled contract WASM"
+            data-testid="real-wasm-input"
+          />
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="real-function-input">Function name</label>
+          <input
+            id="real-function-input"
+            type="text"
+            className="text-input"
+            value={realFunctionName}
+            onChange={(e) => setRealFunctionName(e.target.value)}
+            placeholder="e.g. transfer"
+            data-testid="real-function-input"
+          />
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="real-args-input">Argument XDR (one base64-encoded ScVal per line, optional)</label>
+          <textarea
+            id="real-args-input"
+            className="text-input"
+            style={{ width: '100%', minHeight: '60px', fontFamily: 'monospace', fontSize: '0.75rem' }}
+            value={argsXdrInput}
+            onChange={(e) => setArgsXdrInput(e.target.value)}
+            placeholder={'AAAAEQAAAAE=\nAAAAAwAAAAE='}
+            data-testid="real-args-input"
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: '10px' }}>
+          <button
+            type="button"
+            className="simulate-big-btn"
+            onClick={runRealSimulation}
+            disabled={isRealSimulating || !wasmBase64Input.trim() || !realFunctionName.trim()}
+            data-testid="run-real-sim-btn"
+          >
+            {isRealSimulating ? (
+              <>
+                <span className="spinner" aria-hidden="true" />
+                Executing in Sandbox...
+              </>
+            ) : (
+              <>
+                <Play size={16} fill="white" />
+                Execute in Real Sandbox
+              </>
+            )}
+          </button>
+          {isRealSimulating && (
+            <button type="button" className="reset-all-btn" onClick={cancelRealSimulation} data-testid="cancel-real-sim-btn">
+              Cancel
+            </button>
+          )}
+        </div>
+
+        {realSimulationError && (
+          <div className="error-banner" style={{ marginTop: '16px' }} data-testid="real-sim-error">
+            <ShieldAlert className="error-banner__icon" size={20} />
+            <div className="error-banner__details">
+              <h5>Sandbox execution failed</h5>
+              <p>{realSimulationError}</p>
+            </div>
+          </div>
+        )}
+
+        {realSimulationResult && (
+          <div className="footprint-box" style={{ marginTop: '16px' }} data-testid="real-sim-result">
+            <div className="footprint-title">
+              <Activity size={14} />
+              Execution Result — {realSimulationResult.status}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', marginTop: '10px' }}>
+              <div className="metric-card cyan">
+                <div className="metric-card__val">
+                  <span>CPU Instructions</span>
+                  <strong>{realSimulationResult.cpu_instructions.toLocaleString()}</strong>
+                </div>
+              </div>
+              <div className="metric-card purple">
+                <div className="metric-card__val">
+                  <span>Memory Bytes</span>
+                  <strong>{realSimulationResult.memory_bytes.toLocaleString()}</strong>
+                </div>
+              </div>
+              <div className="metric-card cyan">
+                <div className="metric-card__val">
+                  <span>Elapsed</span>
+                  <strong>{realSimulationResult.elapsed_ms} ms</strong>
+                </div>
+              </div>
+            </div>
+            <p className="input-desc" style={{ marginTop: '10px' }}>
+              <strong>Execution ID:</strong> {realSimulationResult.execution_id}<br />
+              <strong>WASM SHA-256:</strong> {realSimulationResult.wasm_sha256}<br />
+              {realSimulationResult.contract_id && (
+                <>
+                  <strong>Contract ID:</strong> {realSimulationResult.contract_id}
+                  <br />
+                </>
+              )}
+              {realSimulationResult.result_xdr_base64 && (
+                <>
+                  <strong>Result XDR (base64):</strong>{' '}
+                  <code style={{ wordBreak: 'break-all' }}>{realSimulationResult.result_xdr_base64}</code>
+                </>
+              )}
+            </p>
+            {realSimulationResult.diagnostics.length > 0 && (
+              <div className="vm-console" style={{ marginTop: '10px' }} data-testid="real-sim-diagnostics">
+                {realSimulationResult.diagnostics.map((line, idx) => (
+                  <div className="console-line info" key={idx}>{line}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="sim-dashboard__grid">
         {/* CONFIGURATION COLUMN */}
         <div className="sim-dashboard__config glass-panel">
-          <h3 className="section-title">Contract & Invocation</h3>
+          <h3 className="section-title">
+            Contract & Invocation
+            <span
+              className="status-text"
+              style={{ marginLeft: '10px', fontSize: '0.7rem', fontWeight: 600, color: '#fbbf24' }}
+              data-testid="mock-mode-badge"
+            >
+              MOCK MODE — client-side simulation only, no backend call
+            </span>
+          </h3>
+          <p className="input-desc" style={{ marginBottom: '14px' }}>
+            These preset contract templates are client-side only; there is no real WASM behind them to execute in the
+            sandbox above. Use this panel to explore the UX, and the Real Sandbox Execution panel above for an actual
+            backend-verified dry run.
+          </p>
 
           {/* Contract Selector */}
           <div className="form-group">

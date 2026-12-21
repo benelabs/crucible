@@ -1,4 +1,45 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+
+// Backend base URL, matching the convention used by App.tsx's compile/analyze calls.
+const API_BASE_URL = 'http://localhost:3000';
+
+// Real backend sandbox execution types — mirror
+// backend/src/services/sandbox.rs::{ContractExecutionRequest, ContractExecutionResponse,
+// ExecutionStatus} field-for-field. There is currently no endpoint anywhere in this backend
+// that hands compiled WASM bytes back to a client (the /contracts/compile response only
+// returns a wasm_hash, never the bytes), and no committed WASM fixtures exist in this repo.
+// That means there is no way to drive this real endpoint from the preset CONTRACT_TEMPLATES
+// below without a human supplying real WASM + real ScVal-encoded argument XDR by hand — see
+// the "real" mode in TransactionSimulator.tsx, which exists for exactly that honest case.
+export type RealExecutionStatus = 'succeeded' | 'reverted' | 'rejected' | 'timed_out';
+
+export interface RealSandboxRequest {
+  wasm_base64: string;
+  function: string;
+  args_xdr_base64: string[];
+  ledger_sequence?: number;
+  ledger_timestamp?: number;
+}
+
+export interface RealSandboxResult {
+  execution_id: string;
+  status: RealExecutionStatus;
+  contract_id: string | null;
+  function: string;
+  wasm_sha256: string;
+  result_xdr_base64: string | null;
+  diagnostics: string[];
+  cpu_instructions: number;
+  memory_bytes: number;
+  elapsed_ms: number;
+}
+
+interface RealErrorResponse {
+  code: string;
+  message: string;
+  timestamp: string;
+  details?: unknown;
+}
 
 // Domain Types
 export type ContractType = 'token' | 'nft' | 'defi' | 'escrow' | 'vesting';
@@ -267,6 +308,86 @@ export const useTransactionSimulator = () => {
   // Simulator operation state
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simulationResult, setSimulationResult] = useState<SimulationResult | null>(null);
+
+  // Real backend sandbox execution state (see RealSandboxRequest/RealSandboxResult above).
+  // Kept separate from the mock SimulationResult state above since the real backend response
+  // shape has no equivalent to readKeys/writeKeys/emittedEvents — forcing it into the mock
+  // shape would mean inventing data the backend never returns.
+  const [wasmBase64Input, setWasmBase64Input] = useState<string>('');
+  const [realFunctionName, setRealFunctionName] = useState<string>('');
+  const [argsXdrInput, setArgsXdrInput] = useState<string>('');
+  const [isRealSimulating, setIsRealSimulating] = useState<boolean>(false);
+  const [realSimulationResult, setRealSimulationResult] = useState<RealSandboxResult | null>(null);
+  const [realSimulationError, setRealSimulationError] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Abort any in-flight real simulation request on unmount, so a stale response
+  // can never be applied to state after the component is gone.
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const cancelRealSimulation = useCallback(() => {
+    abortControllerRef.current?.abort();
+    setIsRealSimulating(false);
+  }, []);
+
+  const runRealSimulation = useCallback(async () => {
+    // A new simulation supersedes whatever is in flight — abort it so its result,
+    // if it ever arrives, is never applied over this newer run's state.
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setIsRealSimulating(true);
+    setRealSimulationResult(null);
+    setRealSimulationError(null);
+
+    const argsXdrBase64 = argsXdrInput
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/sandbox/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wasm_base64: wasmBase64Input.trim(),
+          function: realFunctionName.trim(),
+          args_xdr_base64: argsXdrBase64,
+        } satisfies RealSandboxRequest),
+        signal: controller.signal,
+      });
+
+      const body = await response.json();
+
+      if (controller.signal.aborted) {
+        // A newer run (or unmount) superseded this request; drop the result.
+        return;
+      }
+
+      if (!response.ok) {
+        const err = body as RealErrorResponse;
+        setRealSimulationError(err.message || `Sandbox execution failed with status ${response.status}`);
+        return;
+      }
+
+      setRealSimulationResult((body.data as RealSandboxResult) ?? null);
+    } catch (e) {
+      if (controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+        // Expected when cancelled or superseded — not a real error to surface.
+        return;
+      }
+      setRealSimulationError(e instanceof Error ? e.message : 'Connection error contacting the sandbox');
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsRealSimulating(false);
+      }
+    }
+  }, [wasmBase64Input, realFunctionName, argsXdrInput]);
 
   const selectedContract = useMemo(() => {
     return CONTRACT_TEMPLATES.find((c) => c.id === selectedContractId)!;
@@ -717,5 +838,17 @@ export const useTransactionSimulator = () => {
     handleEnvChange,
     resetConfig,
     runSimulation,
+    // Real backend sandbox execution (see RealSandboxRequest/RealSandboxResult).
+    wasmBase64Input,
+    setWasmBase64Input,
+    realFunctionName,
+    setRealFunctionName,
+    argsXdrInput,
+    setArgsXdrInput,
+    isRealSimulating,
+    realSimulationResult,
+    realSimulationError,
+    runRealSimulation,
+    cancelRealSimulation,
   };
 };

@@ -50,7 +50,7 @@ async fn test_jwt_key_rotation() {
     let jwks_initial = key_manager.get_jwks();
     assert_eq!(jwks_initial.keys.len(), 1);
 
-    let rotated_key = key_manager.rotate_keys();
+    let rotated_key = key_manager.rotate_keys().await.unwrap();
     assert_ne!(rotated_key.kid, initial_key.kid);
 
     let active = key_manager.active_key().expect("Active key after rotation");

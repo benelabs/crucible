@@ -122,7 +122,10 @@ services:
       RUST_BACKTRACE: ${RUST_BACKTRACE:-1}
 
       # Database connection
+      # DATABASE_URL is for sqlx-cli/compile-time tooling; the running server reads
+      # APP_DATABASE__URL (see config/mod.rs) since development.toml no longer embeds one.
       DATABASE_URL: postgres://${POSTGRES_USER:-crucible}:${POSTGRES_PASSWORD:-crucible_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
+      APP_DATABASE__URL: postgres://${POSTGRES_USER:-crucible}:${POSTGRES_PASSWORD:-crucible_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
       DATABASE_MAX_CONNECTIONS: ${DATABASE_MAX_CONNECTIONS:-10}
       DATABASE_MIN_CONNECTIONS: ${DATABASE_MIN_CONNECTIONS:-2}
       DATABASE_CONNECT_TIMEOUT: ${DATABASE_CONNECT_TIMEOUT:-30}

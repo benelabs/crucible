@@ -37,6 +37,13 @@ curl http://localhost:8080/api/status
 Local development without Docker requires PostgreSQL and Redis on the URLs
 configured below. The application does not provision services itself.
 
+`config/defaults/development.toml` no longer embeds a connection string
+(it used to ship a hard-coded `crucible:crucible_secret@...` credential inside
+the compiled binary). Set `APP_DATABASE__URL` yourself — `docker compose up`
+already does this for the `app` service; running `cargo run -p backend`
+directly needs it exported too, e.g. `export APP_DATABASE__URL=postgres://crucible:crucible_secret@localhost:5432/crucible_db`
+for a local Postgres matching `docker-compose.yml`'s defaults.
+
 ## Configuration
 
 All settings come from environment variables. `.env` is supported for local
@@ -45,6 +52,7 @@ development; no secrets are committed.
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | required |
+| `APP_DATABASE__URL` | PostgreSQL connection string used by the running server (layered config, see `config/mod.rs`) | required |
 | `TEST_DATABASE_URL` | Database used by integration tests | `DATABASE_URL` |
 | `REDIS_URL` | Redis connection string | required |
 | `TEST_REDIS_URL` | Redis database used by integration tests | `REDIS_URL/1` |

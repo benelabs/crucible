@@ -56,7 +56,25 @@ cargo test -p backend --all-features
 ```
 
 The backend uses runtime-checked SQLx queries, so the offline check passes from
-a clean checkout. Compile-time query macros require a committed `.sqlx` cache.
+a clean checkout today, with no `.sqlx` directory committed anywhere in the repo.
+
+If a future PR introduces a compile-time query macro
+(`sqlx::query!`/`query_as!`/`query_scalar!`), `check-sqlx-strategy.sh` will
+start failing CI until a real cache is committed. That cache can only be
+generated against a live, migrated database — it cannot be hand-written or
+guessed, since it encodes the actual column types Postgres returns. Whoever
+adds the macro must run, locally, against a Postgres instance with
+`backend/migrations` applied:
+
+```sh
+cargo install sqlx-cli --locked --no-default-features --features postgres,rustls
+DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> \
+  cargo sqlx prepare --workspace -- -p backend
+```
+
+and commit the resulting `.sqlx/` directory. Do not commit a hand-written or
+placeholder `.sqlx` cache — an incorrect cache is worse than none, since CI
+would treat it as verified when it was never checked against a real schema.
 
 ## Benchmarks
 

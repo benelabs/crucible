@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { EventListenerDashboard } from './components/EventListenerDashboard';
@@ -17,10 +17,32 @@ import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
-import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
+import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch, type LucideIcon } from 'lucide-react';
 import './App.css';
 
 type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin';
+
+// Visible tabs in display order. Also defines the arrow-key navigation order.
+const TAB_ITEMS: { id: Tab; label: string; Icon: LucideIcon }[] = [
+  { id: 'tutorial', label: 'Tutorial', Icon: BookOpen },
+  { id: 'events', label: 'Event Listener', Icon: Activity },
+  { id: 'simulator', label: 'Tx Simulator', Icon: Layers },
+  { id: 'metrics', label: 'Gas Estimator', Icon: Zap },
+  { id: 'multichain', label: 'Node Manager', Icon: Globe },
+  { id: 'abi', label: 'ABI Explorer', Icon: Cpu },
+  { id: 'compiler', label: 'Compiler Service', Icon: Terminal },
+  { id: 'dependencies', label: 'Dep Analyzer', Icon: ShieldAlert },
+  { id: 'graph', label: 'Dep Graph', Icon: GitBranch },
+  { id: 'wallet', label: 'Wallet', Icon: Wallet },
+  { id: 'docs', label: 'Docs', Icon: BookOpen },
+  { id: 'admin', label: 'Admin', Icon: ShieldAlert },
+];
+
+const PANEL_ID = 'dashboard-panel';
+
+function tabId(id: Tab): string {
+  return `tab-${id}`;
+}
 
 function readPortalUser(): PortalUser | null {
   try {
@@ -48,6 +70,25 @@ function App() {
 
   // Command palette + global shortcut state
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Roving-tabindex tablist: Left/Right/Home/End move and activate a tab.
+  const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const last = TAB_ITEMS.length - 1;
+    const index = TAB_ITEMS.findIndex((item) => item.id === activeTab);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight': next = index >= last ? 0 : index + 1; break;
+      case 'ArrowLeft': next = index <= 0 ? last : index - 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    const target = TAB_ITEMS[next].id;
+    setActiveTab(target);
+    tabRefs.current[target]?.focus();
+  };
 
   const handleCompile = async () => {
     setCompiling(true);
@@ -132,119 +173,38 @@ function App() {
           <LanguageSwitcher />
           <ThemeToggle />
         </div>
-        <nav className="header-tabs" aria-label="Dashboard views">
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'tutorial' ? 'active' : ''}`}
-            onClick={() => setActiveTab('tutorial')}
-            data-testid="tab-tutorial"
-          >
-            <BookOpen size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Tutorial
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'events' ? 'active' : ''}`}
-            onClick={() => setActiveTab('events')}
-            data-testid="tab-events"
-          >
-            <Activity size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Event Listener
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'simulator' ? 'active' : ''}`}
-            onClick={() => setActiveTab('simulator')}
-            data-testid="tab-simulator"
-          >
-            <Layers size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Tx Simulator
-          </button>
-          <button 
-            type="button"
-            className={`tab-btn ${activeTab === 'metrics' ? 'active' : ''}`}
-            onClick={() => setActiveTab('metrics')}
-            data-testid="tab-metrics"
-          >
-            <Zap size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Gas Estimator
-          </button>
-          <button 
-            type="button"
-            className={`tab-btn ${activeTab === 'multichain' ? 'active' : ''}`}
-            onClick={() => setActiveTab('multichain')}
-            data-testid="tab-multichain"
-          >
-            <Globe size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Node Manager
-          </button>
-          <button 
-            type="button"
-            className={`tab-btn ${activeTab === 'abi' ? 'active' : ''}`}
-            onClick={() => setActiveTab('abi')}
-            data-testid="tab-abi"
-          >
-            <Cpu size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            ABI Explorer
-          </button>
-          <button 
-            type="button"
-            className={`tab-btn ${activeTab === 'compiler' ? 'active' : ''}`}
-            onClick={() => setActiveTab('compiler')}
-            data-testid="tab-compiler"
-          >
-            <Terminal size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Compiler Service
-          </button>
-          <button 
-            type="button"
-            className={`tab-btn ${activeTab === 'dependencies' ? 'active' : ''}`}
-            onClick={() => setActiveTab('dependencies')}
-            data-testid="tab-dependencies"
-          >
-            <ShieldAlert size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Dep Analyzer
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'graph' ? 'active' : ''}`}
-            onClick={() => setActiveTab('graph')}
-            data-testid="tab-graph"
-          >
-            <GitBranch size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Dep Graph
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'wallet' ? 'active' : ''}`}
-            onClick={() => setActiveTab('wallet')}
-            data-testid="tab-wallet"
-          >
-            <Wallet size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Wallet
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'docs' ? 'active' : ''}`}
-            onClick={() => setActiveTab('docs')}
-            data-testid="tab-docs"
-          >
-            <BookOpen size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Docs
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'admin' ? 'active' : ''}`}
-            onClick={() => setActiveTab('admin')}
-            data-testid="tab-admin"
-          >
-            <ShieldAlert size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-            Admin
-          </button>
+        <nav
+          className="header-tabs"
+          role="tablist"
+          aria-label="Dashboard views"
+          onKeyDown={handleTabKeyDown}
+        >
+          {TAB_ITEMS.map(({ id, label, Icon }) => {
+            const selected = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={tabId(id)}
+                aria-selected={selected}
+                aria-controls={PANEL_ID}
+                tabIndex={selected ? 0 : -1}
+                ref={(el) => { tabRefs.current[id] = el; }}
+                className={`tab-btn ${selected ? 'active' : ''}`}
+                onClick={() => setActiveTab(id)}
+                data-testid={`tab-${id}`}
+              >
+                <Icon size={15} aria-hidden="true" style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+                {label}
+              </button>
+            );
+          })}
         </nav>
       </header>
       
       <main className="app-main">
+        <div id={PANEL_ID} role="tabpanel" aria-labelledby={tabId(activeTab)} tabIndex={0}>
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'simulator' && <TransactionSimulator />}
@@ -415,6 +375,7 @@ function App() {
             </section>
           </AdminRouteGuard>
         )}
+        </div>
       </main>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={paletteCommands} />

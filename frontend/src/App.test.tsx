@@ -33,7 +33,7 @@ describe('App Component', () => {
     // Gas estimator component is lazy-loaded
     await waitFor(() => {
       expect(screen.getByText('Gas Cost Estimator')).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
   });
 
   it('switches to MultiChain Dashboard tab', async () => {
@@ -149,12 +149,12 @@ describe('App Component', () => {
     });
   });
 
-  it('opens the Dependency Graph tab and renders the visualizer', () => {
+  it('opens the Dependency Graph tab and renders the visualizer', async () => {
     render(<App />);
     const graphBtn = screen.getByTestId('tab-graph');
     fireEvent.click(graphBtn);
     expect(graphBtn).toHaveClass('active');
-    expect(screen.getByText('Contract Dependency Tree Visualizer')).toBeInTheDocument();
+    expect(await screen.findByText('Contract Dependency Tree Visualizer')).toBeInTheDocument();
   });
 
   it('triggers compile via the Cmd/Ctrl+Enter shortcut', async () => {

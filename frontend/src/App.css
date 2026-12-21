@@ -83,6 +83,18 @@
   outline-offset: 2px;
 }
 
+.tab-loading,
+.tab-error {
+  padding: 24px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.tab-error h3 {
+  color: #e2e8f0;
+  margin-bottom: 8px;
+}
+
 .admin-route-denied,
 .contract-docs {
   margin: 24px auto;

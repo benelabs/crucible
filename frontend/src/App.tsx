@@ -1,19 +1,10 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { Suspense, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
-import { EventListenerDashboard } from './components/EventListenerDashboard';
-import { TransactionSimulator } from './components/TransactionSimulator';
-import { GasCostEstimator } from './components/GasCostEstimator';
-import { MultiChainDashboard } from './components/MultiChainDashboard';
-import { ContractAbiExplorer } from './components/ContractAbiExplorer';
 import { DeveloperOnboardingTutorial } from './components/DeveloperOnboardingTutorial';
-import { WalletConnector } from './components/WalletConnector';
-import { DependencyGraphVisualizer } from './components/DependencyGraphVisualizer';
-import { AbiFormGenerator } from './components/AbiFormGenerator';
-import { ContractFlowchartVisualizer } from './components/ContractFlowchartVisualizer';
-import { TransactionTimeTravelDebugger } from './components/TransactionTimeTravelDebugger';
-import { ContractDocumentationViewer } from './components/ContractDocumentationViewer';
 import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
+import { lazyTab } from './components/lazyTab';
+import { TabErrorBoundary } from './components/TabErrorBoundary';
 import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -39,6 +30,20 @@ const TAB_ITEMS: { id: Tab; label: string; Icon: LucideIcon }[] = [
 ];
 
 const PANEL_ID = 'dashboard-panel';
+
+// Dashboard tabs other than the default Tutorial load on demand, so heavy
+// dependencies such as recharts stay out of the initial bundle.
+const EventListenerDashboard = lazyTab(() => import('./components/EventListenerDashboard'), 'EventListenerDashboard');
+const TransactionSimulator = lazyTab(() => import('./components/TransactionSimulator'), 'TransactionSimulator');
+const GasCostEstimator = lazyTab(() => import('./components/GasCostEstimator'), 'GasCostEstimator');
+const MultiChainDashboard = lazyTab(() => import('./components/MultiChainDashboard'), 'MultiChainDashboard');
+const ContractAbiExplorer = lazyTab(() => import('./components/ContractAbiExplorer'), 'ContractAbiExplorer');
+const WalletConnector = lazyTab(() => import('./components/WalletConnector'), 'WalletConnector');
+const DependencyGraphVisualizer = lazyTab(() => import('./components/DependencyGraphVisualizer'), 'DependencyGraphVisualizer');
+const AbiFormGenerator = lazyTab(() => import('./components/AbiFormGenerator'), 'AbiFormGenerator');
+const ContractFlowchartVisualizer = lazyTab(() => import('./components/ContractFlowchartVisualizer'), 'ContractFlowchartVisualizer');
+const TransactionTimeTravelDebugger = lazyTab(() => import('./components/TransactionTimeTravelDebugger'), 'TransactionTimeTravelDebugger');
+const ContractDocumentationViewer = lazyTab(() => import('./components/ContractDocumentationViewer'), 'ContractDocumentationViewer');
 
 function tabId(id: Tab): string {
   return `tab-${id}`;
@@ -219,6 +224,8 @@ function App() {
       
       <main className="app-main">
         <div id={PANEL_ID} role="tabpanel" aria-labelledby={tabId(activeTab)} tabIndex={0}>
+          <TabErrorBoundary key={activeTab}>
+          <Suspense fallback={<div className="tab-loading" role="status">Loading…</div>}>
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'simulator' && <TransactionSimulator />}
@@ -389,6 +396,8 @@ function App() {
             </section>
           </AdminRouteGuard>
         )}
+          </Suspense>
+          </TabErrorBoundary>
         </div>
       </main>
 

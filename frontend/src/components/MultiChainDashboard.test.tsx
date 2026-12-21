@@ -64,6 +64,18 @@ describe('MultiChainDashboard', () => {
     expect(screen.queryByText('Private Devnet')).not.toBeInTheDocument();
   });
 
+  it('reports network metrics as unknown instead of fabricated when demo mode is off', () => {
+    vi.stubEnv('VITE_DEMO_MODE', 'false');
+    render(<MultiChainDashboard />);
+
+    fireEvent.click(screen.getByTestId('network-card-mainnet'));
+
+    expect(screen.getByTestId('network-metrics-note')).toBeInTheDocument();
+    expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0);
+
+    vi.unstubAllEnvs();
+  });
+
   it('handles invalid JSON in localStorage gracefully', () => {
     localStorage.setItem('crucible_custom_networks', '{ invalid_json ');
     

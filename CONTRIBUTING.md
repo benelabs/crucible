@@ -5,7 +5,7 @@
 - **Rust** — Install via [rustup](https://rustup.rs). The workspace uses the stable toolchain.
 - **Stellar / Soroban** — The crucible crate depends on `soroban-sdk`. Ensure the `wasm32-unknown-unknown` target is installed: `rustup target add wasm32-unknown-unknown`
 - **Backend** — The `backend` crate uses `sqlx` with PostgreSQL. Set `DATABASE_URL` in `backend/.env` before running migrations.
-- **Node.js (optional)** — The frontend uses `npm` for dependency management and tests.
+- **Node.js (optional)** — The frontend uses `npm` for dependency management and tests. `npm` is the only supported package manager for `frontend/` — install with `npm ci`, and commit changes to `frontend/package-lock.json` only. Do not add or commit a `bun.lock`, `yarn.lock`, or `pnpm-lock.yaml`; a stray lockfile from another tool creates ambiguity about which dependency graph is authoritative and can produce different installs in CI vs. locally.
 
 ## Getting Started
 git clone https://github.com/benelabs/crucible.git

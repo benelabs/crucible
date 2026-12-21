@@ -16,6 +16,8 @@ import { ContractDocumentationViewer } from './components/ContractDocumentationV
 import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
+import { DemoModeBanner } from './components/DemoModeBanner';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
 import './App.css';
@@ -129,6 +131,7 @@ function App() {
         <div className="header-brand">
           <h1>{t('app.title', 'Crucible')} Developer Portal</h1>
           <div className="header-badge">Soroban Toolchain</div>
+          <DemoModeBanner />
           <LanguageSwitcher />
           <ThemeToggle />
         </div>
@@ -243,7 +246,9 @@ function App() {
           </button>
         </nav>
       </header>
-      
+
+      <NetworkStatusBanner />
+
       <main className="app-main">
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}

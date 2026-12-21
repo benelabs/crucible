@@ -63,8 +63,14 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
+    // Demo mode (issue #1429) is enabled for e2e runs because app.spec.ts's
+    // wallet-connection and integration flows exercise the simulated
+    // connect/disconnect path on purpose; it must stay off in real builds.
     command: 'npm run dev',
     url: 'http://localhost:5173',
     reuseExistingServer: !process.env.CI,
+    env: {
+      VITE_DEMO_MODE: 'true',
+    },
   },
 });

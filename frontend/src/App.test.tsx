@@ -4,9 +4,24 @@ import App from './App';
 
 describe('App Component', () => {
   const originalFetch = global.fetch;
+  // App now always mounts a NetworkStatusBanner that health-checks the
+  // backend on its own; route that call separately from the compile/analyze
+  // mocks below instead of letting it consume a `mockResolvedValueOnce` meant
+  // for one of those (fetch mocks are matched by call order, not URL).
+  let mockApiResponse: any = null;
+  let mockApiError: Error | null = null;
 
   beforeEach(() => {
-    global.fetch = vi.fn();
+    mockApiResponse = null;
+    mockApiError = null;
+    global.fetch = vi.fn((url: unknown) => {
+      if (String(url).includes('/api/v1/health')) {
+        return Promise.resolve({ ok: true, status: 200 } as any);
+      }
+      if (mockApiError) return Promise.reject(mockApiError);
+      if (mockApiResponse) return Promise.resolve(mockApiResponse);
+      return Promise.reject(new Error('no mock API response configured for this test'));
+    }) as any;
   });
 
   afterEach(() => {
@@ -88,9 +103,9 @@ describe('App Component', () => {
   });
 
   it('handles compile success', async () => {
-    (global.fetch as any).mockResolvedValueOnce({
+    mockApiResponse = {
       json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
-    });
+    };
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
@@ -105,7 +120,7 @@ describe('App Component', () => {
   });
 
   it('handles compile error', async () => {
-    (global.fetch as any).mockRejectedValueOnce(new Error('Network error'));
+    mockApiError = new Error('Network error');
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
@@ -119,9 +134,9 @@ describe('App Component', () => {
   });
 
   it('handles analysis success', async () => {
-    (global.fetch as any).mockResolvedValueOnce({
+    mockApiResponse = {
       json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
-    });
+    };
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-dependencies'));
@@ -136,7 +151,7 @@ describe('App Component', () => {
   });
 
   it('handles analysis error', async () => {
-    (global.fetch as any).mockRejectedValueOnce(new Error('Network error'));
+    mockApiError = new Error('Network error');
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-dependencies'));
@@ -158,9 +173,9 @@ describe('App Component', () => {
   });
 
   it('triggers compile via the Cmd/Ctrl+Enter shortcut', async () => {
-    (global.fetch as any).mockResolvedValueOnce({
+    mockApiResponse = {
       json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
-    });
+    };
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
     fireEvent.keyDown(document, { key: 'Enter', metaKey: true });

@@ -3,6 +3,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart 
 } from 'recharts';
 import { Zap, Activity, Cpu, Shield, ArrowRight } from 'lucide-react';
+import { useDemoMode } from '../hooks/useDemoMode';
 import './GasCostEstimator.css';
 
 // Mock data for the visualization
@@ -24,15 +25,19 @@ const contractTypes = [
 ];
 
 export const GasCostEstimator: React.FC = () => {
+  const demoMode = useDemoMode();
   const [selectedContract, setSelectedContract] = useState(contractTypes[0].id);
   const [complexity, setComplexity] = useState(1);
   const [isSimulating, setIsSimulating] = useState(false);
 
   const contract = contractTypes.find(c => c.id === selectedContract)!;
-  
+
+  // No real RPC-based cost simulator is wired up yet, so outside demo mode we
+  // show nothing rather than a randomized number dressed up as a measurement.
   const estimatedCost = useMemo(() => {
+    if (!demoMode) return null;
     return Math.floor(contract.baseGas * complexity * (1 + (Math.random() * 0.1)));
-  }, [contract.baseGas, complexity, isSimulating]); // added isSimulating to trigger re-calc on simulate
+  }, [demoMode, contract.baseGas, complexity, isSimulating]); // added isSimulating to trigger re-calc on simulate
 
   const handleSimulate = () => {
     setIsSimulating(true);
@@ -42,11 +47,12 @@ export const GasCostEstimator: React.FC = () => {
   };
 
   const chartData = useMemo(() => {
+    if (!demoMode) return [];
     return historicalData.map(d => ({
       ...d,
       projected: d.cost * (complexity * 0.8 + 0.2)
     }));
-  }, [complexity]);
+  }, [demoMode, complexity]);
 
   return (
     <div className="gas-estimator-container">
@@ -132,13 +138,24 @@ export const GasCostEstimator: React.FC = () => {
               <Cpu className="result-icon" />
               <h3>Estimated Execution Cost</h3>
             </div>
-            <div className="result-value" data-testid="estimated-cost">
-              {estimatedCost.toLocaleString()} <span className="unit">stroops</span>
-            </div>
+            {demoMode ? (
+              <div className="result-value" data-testid="estimated-cost">
+                {estimatedCost!.toLocaleString()} <span className="unit">stroops</span>
+              </div>
+            ) : (
+              <div className="result-value-empty" data-testid="estimated-cost-unavailable">
+                No live cost simulator connected. Enable demo mode to preview with simulated data.
+              </div>
+            )}
           </div>
 
           <div className="chart-container" data-testid="chart-container">
             <h4 className="chart-title">Cost Projection Analysis</h4>
+            {!demoMode && (
+              <p className="chart-empty-note" data-testid="chart-empty-note">
+                Historical cost data requires demo mode or a real RPC metrics source.
+              </p>
+            )}
             <ResponsiveContainer width="100%" height={250}>
               <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <defs>

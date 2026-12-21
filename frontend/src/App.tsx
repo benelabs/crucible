@@ -44,6 +44,19 @@ function tabId(id: Tab): string {
   return `tab-${id}`;
 }
 
+// Shapes returned by the local compiler and dependency-analyzer endpoints.
+type CompileResult =
+  | { status: 'success'; logs: string; wasmSizeBytes: number; compileTimeMs: number; wasmHash: string }
+  | { status: 'failed'; logs: string };
+
+type DependencyRow = { name: string; version: string; status: string };
+
+type AnalyzeResult = {
+  dependencies: DependencyRow[];
+  cyclesDetected: boolean;
+  vulnerabilityCount: number;
+};
+
 function readPortalUser(): PortalUser | null {
   try {
     const stored = localStorage.getItem('crucible.user');
@@ -61,12 +74,12 @@ function App() {
   const [compileProjName, setCompileProjName] = useState('my-soroban-contract');
   const [compileCode, setCompileCode] = useState(`// Paste Soroban smart contract source here\nuse soroban_sdk::{contract, contractimpl, Env};\n\n#[contract]\npub struct IncrementContract;\n\n#[contractimpl]\nimpl IncrementContract {\n    pub fn increment(env: Env) -> u32 {\n        let mut count: u32 = env.storage().instance().get(&"count").unwrap_or(0);\n        count += 1;\n        env.storage().instance().set(&"count", &count);\n        count\n    }\n}`);
   const [compiling, setCompiling] = useState(false);
-  const [compileResult, setCompileResult] = useState<any>(null);
+  const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
 
   // Dependency analyzer state
   const [cargoToml, setCargoToml] = useState(`[package]\nname = "my-soroban-contract"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsoroban-sdk = "25.0.0"\nserde = { version = "1.0", features = ["derive"] }\nvulnerable-crate = "0.4.2" # triggers security warning`);
   const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeResult, setAnalyzeResult] = useState<any>(null);
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null);
 
   // Command palette + global shortcut state
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -101,12 +114,13 @@ function App() {
       });
       const data = await response.json();
       if (data.status === 'success') {
-        setCompileResult(data.data);
+        setCompileResult(data.data as CompileResult);
       } else {
         setCompileResult({ status: 'failed', logs: data.error || 'Server compilation error' });
       }
-    } catch (e: any) {
-      setCompileResult({ status: 'failed', logs: `Connection error: ${e.message}` });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setCompileResult({ status: 'failed', logs: `Connection error: ${message}` });
     } finally {
       setCompiling(false);
     }
@@ -123,11 +137,11 @@ function App() {
       });
       const data = await response.json();
       if (data.status === 'success') {
-        setAnalyzeResult(data.data);
+        setAnalyzeResult(data.data as AnalyzeResult);
       } else {
         setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
       }
-    } catch (e) {
+    } catch {
       setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
     } finally {
       setAnalyzing(false);
@@ -345,7 +359,7 @@ function App() {
                         <span>Version</span>
                         <span>Status</span>
                       </div>
-                      {analyzeResult.dependencies.map((dep: any, idx: number) => (
+                      {analyzeResult.dependencies.map((dep, idx) => (
                         <div key={idx} className="table-row">
                           <span className="dep-name">{dep.name}</span>
                           <span className="dep-version">{dep.version}</span>

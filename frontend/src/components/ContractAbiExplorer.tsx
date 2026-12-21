@@ -86,11 +86,21 @@ const CONTRACT_ABIS: ContractAbi[] = [
   },
 ];
 
+type ExecutionEvent = { name: string; data: string };
+
+type ExecutionResult = {
+  status: 'success';
+  returnValue: string;
+  gasCost: number;
+  events: ExecutionEvent[];
+  ledgerHeight: number;
+};
+
 export const ContractAbiExplorer: React.FC = () => {
   const [selectedContractIndex, setSelectedContractIndex] = useState<number>(0);
   const [selectedFuncIndex, setSelectedFuncIndex] = useState<number>(0);
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const [executionResult, setExecutionResult] = useState<any>(null);
+  const [executionResult, setExecutionResult] = useState<ExecutionResult | null>(null);
   const [executionState, setExecutionState] = useState<ExecutionState>('idle');
 
   const contract = CONTRACT_ABIS[selectedContractIndex];
@@ -121,7 +131,7 @@ export const ContractAbiExplorer: React.FC = () => {
       machine.send({ type: 'SIGNED' });
 
       let returnValue = 'void';
-      let gasCost = Math.floor(Math.random() * 4000) + 1200;
+      const gasCost = Math.floor(Math.random() * 4000) + 1200;
 
       if (func.returnType === 'u32') {
         if (func.name === 'get_value') {
@@ -294,7 +304,7 @@ export const ContractAbiExplorer: React.FC = () => {
               {executionResult.events && executionResult.events.length > 0 && (
                 <div className="events-block">
                   <h5>Emitted Events</h5>
-                  {executionResult.events.map((evt: any, i: number) => (
+                  {executionResult.events.map((evt, i) => (
                     <div className="event-row" key={i}>
                       <span className="event-name">[{evt.name}]</span>
                       <span className="event-data">{evt.data}</span>

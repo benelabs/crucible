@@ -3,6 +3,7 @@
 //! These macros provide ergonomic assertions for common test patterns:
 //! - `assert_reverts!` — assert a contract call panics (reverts)
 //! - `assert_emitted!` — assert a specific event was emitted
+//! - `assert_emitted_with_topics!` — assert an event with an exact topic sequence was emitted
 //! - `assert_not_emitted!` — assert no events were emitted
 //! - `assert_approx_eq!` — assert two numeric values are within a tolerance
 
@@ -268,6 +269,59 @@ macro_rules! assert_emitted {
             None,
         );
     }};
+}
+
+/// Asserts that an event was emitted with an exact topic sequence.
+///
+/// Unlike [`assert_emitted!`], this macro requires every topic to match and
+/// requires the event to have no additional topics. This is useful when an
+/// event includes a topic hash that distinguishes it from other events.
+///
+/// # Example
+///
+/// ```ignore
+/// assert_emitted_with_topics!(
+///     env,
+///     contract: contract_id,
+///     topics: (symbol_short!("transfer"), topic_hash),
+///     data: 100_i128
+/// );
+/// ```
+#[macro_export]
+macro_rules! assert_emitted_with_topics {
+    (@assert $env:expr, $contract:expr, $topics:expr, $data:expr) => {{
+        use $crate::assertions::AsEnv as _;
+        use soroban_sdk::IntoVal as _;
+        let __env = $env.as_env();
+        let __want_contract: Option<soroban_sdk::Address> = $contract;
+        let __want_topics: soroban_sdk::Vec<soroban_sdk::Val> = ($topics).into_val(__env);
+        let __want_data: Option<soroban_sdk::Val> =
+            ($data).map(|data| data.into_val(__env));
+        $crate::assertions::assert_emitted_event_with_topics(
+            __env,
+            __want_contract.as_ref(),
+            __want_topics,
+            __want_data,
+        );
+    }};
+
+    ($env:expr, contract: $contract:expr, topics: $topics:expr, data: $data:expr) => {
+        $crate::assert_emitted_with_topics!(
+            @assert $env,
+            Some(($contract).clone()),
+            $topics,
+            Some($data)
+        )
+    };
+    ($env:expr, topics: $topics:expr, data: $data:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, None, $topics, Some($data))
+    };
+    ($env:expr, contract: $contract:expr, topics: $topics:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, Some(($contract).clone()), $topics, None)
+    };
+    ($env:expr, topics: $topics:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, None, $topics, None)
+    };
 }
 
 /// Asserts that an event matching the given topic pattern (with wildcard support via the `_` symbol)
@@ -621,7 +675,7 @@ macro_rules! assert_auth_tree {
 #[cfg(test)]
 mod tests {
     use crate::env::MockEnv;
-    use soroban_sdk::{contract, contractimpl, symbol_short, Env};
+    use soroban_sdk::{contract, contractimpl, symbol_short, BytesN, Env};
 
     // A minimal contract that publishes two events in one call.
     #[contract]
@@ -633,6 +687,11 @@ mod tests {
         pub fn fire_two(env: Env) {
             env.events().publish((symbol_short!("first"),), 1_u32);
             env.events().publish((symbol_short!("second"),), 2_u32);
+        }
+
+        pub fn emit_hashed_topic(env: Env, topic_hash: BytesN<32>) {
+            env.events()
+                .publish((symbol_short!("transfer"), topic_hash), 100_i128);
         }
     }
 
@@ -652,10 +711,67 @@ mod tests {
     }
 
     #[test]
-    fn test_assert_approx_eq_passes_within_tolerance() {
-        crate::assert_approx_eq!(1_000_000_i128, 1_000_003_i128, 5_i128);
-        crate::assert_approx_eq!(1_000_003_i128, 1_000_000_i128, 5_i128);
-        crate::assert_approx_eq!(42_u64, 42_u64, 0_u64);
+    fn test_assert_emitted_with_topics_matches_topic_hash_and_data() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let topic_hash = BytesN::from_array(env.inner(), &[7; 32]);
+
+        client.emit_hashed_topic(&topic_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"), topic_hash),
+            data: 100_i128
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no event matched the exact topics")]
+    fn test_assert_emitted_with_topics_rejects_prefix_only_match() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let topic_hash = BytesN::from_array(env.inner(), &[7; 32]);
+
+        client.emit_hashed_topic(&topic_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"),)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no event matched the exact topics")]
+    fn test_assert_emitted_with_topics_rejects_different_topic_hash() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let emitted_hash = BytesN::from_array(env.inner(), &[7; 32]);
+        let other_hash = BytesN::from_array(env.inner(), &[8; 32]);
+
+        client.emit_hashed_topic(&emitted_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"), other_hash)
+        );
+    }
+
+    #[test]
+    fn test_assert_approx_eq_accepts_values_within_tolerance() {
+        crate::assert_approx_eq!(100_i128, 102_i128, 2_i128);
+        crate::assert_approx_eq!(10.0_f64, 10.01_f64, 0.02_f64);
     }
 
     #[test]

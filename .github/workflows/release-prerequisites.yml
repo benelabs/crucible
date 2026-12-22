@@ -1,0 +1,42 @@
+name: Release Prerequisites
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to validate (for example v1.43.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prerequisites:
+    name: Validate release prerequisites
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release commit and tags
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check changelog, version bump, and docs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: ./scripts/check-release-prerequisites.sh
+
+      - name: Create and push release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release prerequisites: tag $RELEASE_TAG already exists" >&2
+            exit 1
+          fi
+          git tag --annotate "$RELEASE_TAG" --message "Release $RELEASE_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$RELEASE_TAG"

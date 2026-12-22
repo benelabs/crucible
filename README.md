@@ -434,7 +434,8 @@ This is particularly useful in test fixtures where you want to simulate calls us
 
 Soroban contracts publish events via `env.events().publish(...)`. Asserting those events fired correctly is one of the most common testing needs and one of the most verbose without helpers.
 
-crucible ships `assert_emitted!` and `assert_not_emitted!`:
+crucible ships `assert_emitted!`, `assert_emitted_with_topics!`, and
+`assert_not_emitted!`:
 
 #### `assert_emitted!`
 
@@ -467,6 +468,19 @@ assert_emitted!(
     topics: ("swap",),
     at_index: 0,
     data: SwapEvent { token_in: xlm.address(), token_out: usdc.address() }
+);
+```
+
+Use `assert_emitted_with_topics!` when the entire topic sequence must match,
+such as when distinguishing events by a topic hash. Unlike `assert_emitted!`,
+it does not treat the supplied topics as a prefix:
+
+```rust
+assert_emitted_with_topics!(
+    env,
+    contract: &token_address,
+    topics: (symbol_short!("transfer"), topic_hash),
+    data: 100_i128
 );
 ```
 
@@ -613,7 +627,17 @@ You can also store a cost snapshot and assert it does not regress across commits
 ```rust
 // Write the snapshot on first run; compare on subsequent runs
 cost.assert_snapshot("heavy_computation_cost");
+
+// Emit a machine-readable baseline/current diff for CI artifacts
+let diff = cost
+    .diff_snapshot_json("heavy_computation_cost")
+    .expect("cost snapshot should be readable");
+println!("{}", diff);
 ```
+
+`diff_snapshot_json` requires the `snapshots` feature. Its JSON includes baseline
+and current metrics plus signed absolute and percentage changes; percentage
+changes are `null` when the baseline metric is zero.
 
 ---
 
@@ -706,6 +730,20 @@ MockEnv::builder()
     .build()                                   -> MockEnv
 ```
 
+### Contract Upgrade Simulation
+
+`MockEnv::simulate_contract_upgrade` replaces the contract registered at an
+address. Pass replacement Wasm bytes and the constructor arguments expected by
+that contract:
+
+```rust
+let upgraded_id = env.simulate_contract_upgrade(&contract_id, replacement_wasm, ());
+assert_eq!(upgraded_id, contract_id);
+```
+
+This uses Soroban's test-only contract re-registration. The replacement
+constructor runs again, unlike an on-chain Wasm upgrade.
+
 ---
 
 ### AccountBuilder
@@ -713,12 +751,22 @@ MockEnv::builder()
 For programmatic account creation outside of the `MockEnvBuilder`:
 
 ```rust
+let accounts = env.create_accounts([
+    ("alice", Stroops::xlm(100)),
+    ("bob", Stroops::xlm(50)),
+]);
+let alice = env.account("alice");
+let bob = env.account("bob");
+
 let account = AccountBuilder::new(&env)
     .name("charlie")
     .fund_xlm(Stroops::xlm(1_000))
     .fund_token(&usdc, 5_000_000)
     .build();
 ```
+
+`create_accounts` returns the new `AccountHandle`s in input order and also
+registers each account by name for later retrieval with `env.account(name)`.
 
 ---
 

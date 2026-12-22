@@ -271,13 +271,42 @@ fn parse_cidr(cidr: &str) -> Result<(u128, u128), String> {
     Ok((ip_num & mask, mask))
 }
 
+/// Normalizes an IP address string into a canonical form so equivalent
+/// IPv4, IPv6-mapped IPv4 (`::ffff:192.0.2.1` / `::ffff:c000:0201`), and
+/// non-canonical IPv6 representations share the exact same rate-limit bucket.
+pub fn normalize_ip(ip_str: &str) -> String {
+    let trimmed = ip_str.trim();
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.to_string(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.to_string()
+            } else {
+                v6.to_string()
+            }
+        }
+        Err(_) => trimmed.to_string(),
+    }
+}
+
 /// Returns true when `ip_str` falls inside one of the configured trusted proxy ranges.
 fn is_trusted_proxy(ip_str: &str) -> bool {
-    let Ok(ip_addr) = ip_str.parse::<std::net::IpAddr>() else {
+    let Ok(ip_addr) = ip_str.trim().parse::<std::net::IpAddr>() else {
         return false;
     };
 
-    let ip_num = match ip_addr {
+    let normalized_addr = match ip_addr {
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                std::net::IpAddr::V4(v4)
+            } else {
+                std::net::IpAddr::V6(v6)
+            }
+        }
+        v4 => v4,
+    };
+
+    let ip_num = match normalized_addr {
         std::net::IpAddr::V4(v4) => u128::from(u32::from(v4)),
         std::net::IpAddr::V6(v6) => u128::from(v6),
     };
@@ -296,7 +325,7 @@ fn is_trusted_proxy(ip_str: &str) -> bool {
         .collect()
     });
 
-    let is_v4 = ip_addr.is_ipv4();
+    let is_v4 = normalized_addr.is_ipv4();
     trusted.iter().any(|(network, mask)| {
         // An IPv4 entry can never describe an IPv6 range and vice versa.
         let entry_is_v4 = *mask <= u128::from(u32::MAX);
@@ -350,7 +379,7 @@ pub fn extract_rate_limit_key(headers: &HeaderMap) -> String {
     if let Some(forwarded) = headers.get("x-forwarded-for").and_then(|h| h.to_str().ok()) {
         if let Some(client_ip) = extract_client_ip_from_forwarded(forwarded) {
             if !client_ip.is_empty() {
-                return format!("ip:{}", client_ip);
+                return format!("ip:{}", normalize_ip(&client_ip));
             }
         }
     }
@@ -359,7 +388,7 @@ pub fn extract_rate_limit_key(headers: &HeaderMap) -> String {
     if let Some(real_ip) = headers.get("x-real-ip").and_then(|h| h.to_str().ok()) {
         let ip = real_ip.trim();
         if !ip.is_empty() && is_trusted_proxy(ip) {
-            return format!("ip:{}", ip);
+            return format!("ip:{}", normalize_ip(ip));
         }
     }
 
@@ -576,5 +605,55 @@ mod tests {
             resolve_rate_limit_tier(&headers_ent),
             RateLimitTier::Enterprise
         );
+    }
+
+    #[test]
+    fn test_ipv6_and_ipv4_mapped_normalization_prevents_bypass() {
+        let mut h_v4 = HeaderMap::new();
+        h_v4.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1"));
+
+        let mut h_mapped = HeaderMap::new();
+        h_mapped.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:192.0.2.1"),
+        );
+
+        let mut h_mapped_hex = HeaderMap::new();
+        h_mapped_hex.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:c000:0201"),
+        );
+
+        let mut h_mapped_expanded = HeaderMap::new();
+        h_mapped_expanded.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("0:0:0:0:0:ffff:192.0.2.1"),
+        );
+
+        let expected = "ip:192.0.2.1";
+        assert_eq!(extract_rate_limit_key(&h_v4), expected);
+        assert_eq!(extract_rate_limit_key(&h_mapped), expected);
+        assert_eq!(extract_rate_limit_key(&h_mapped_hex), expected);
+        assert_eq!(extract_rate_limit_key(&h_mapped_expanded), expected);
+
+        let mut h_v6_full = HeaderMap::new();
+        h_v6_full.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("2001:0db8:0000:0000:0000:0000:0000:0001"),
+        );
+        let mut h_v6_short = HeaderMap::new();
+        h_v6_short.insert("x-forwarded-for", HeaderValue::from_static("2001:db8::1"));
+
+        assert_eq!(extract_rate_limit_key(&h_v6_full), "ip:2001:db8::1");
+        assert_eq!(extract_rate_limit_key(&h_v6_short), "ip:2001:db8::1");
+
+        // IPv6-mapped loopback is recognized as a trusted proxy.
+        assert!(is_trusted_proxy("::ffff:127.0.0.1"));
+        let mut h_xff_proxy = HeaderMap::new();
+        h_xff_proxy.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.7, ::ffff:127.0.0.1"),
+        );
+        assert_eq!(extract_rate_limit_key(&h_xff_proxy), "ip:198.51.100.7");
     }
 }

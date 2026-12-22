@@ -1829,4 +1829,30 @@ mod stellar_asset_tests {
 
         crate::assert_reverts!(asset.transfer(&alice, &issuer, 100_000));
     }
+
+    #[test]
+    fn test_mock_token_burn_reduces_balance_and_total_supply() {
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::from(0))
+            .with_account("bob", Stroops::from(0))
+            .build();
+        let alice = env.account("alice").address();
+        let bob = env.account("bob").address();
+
+        let token = MockToken::new(&env, "DEFL", 7);
+        token.mint(&alice, 1_000_000);
+        token.mint(&bob, 500_000);
+
+        assert_eq!(token.balance(&alice), 1_000_000);
+
+        token.burn(&alice, 250_000);
+        assert_eq!(token.balance(&alice), 750_000);
+        assert_eq!(token.balance(&bob), 500_000);
+
+        token.burn_all(&bob);
+        assert_eq!(token.balance(&bob), 0);
+
+        // Burning more than remaining balance must revert
+        crate::assert_reverts!(token.burn(&alice, 800_000));
+    }
 }

@@ -1,3 +1,57 @@
+## [1.44.0](https://github.com/benelabs/crucible/compare/v1.43.0...v1.44.0) (2026-12-19)
+
+### Features
+
+* add cost, upgrade, account, and event helpers ([#1573](https://github.com/benelabs/crucible/issues/1573)) ([87b6f46](https://github.com/benelabs/crucible/commit/87b6f46797be4eb0bfc6f3085500b1915c3d08f6))
+* **backend:** make idempotency route-configurable, add GraphQL auth limits, fix Content-Type MIME parsing, accept real profiling payloads ([#1579](https://github.com/benelabs/crucible/issues/1579)) ([31f38d8](https://github.com/benelabs/crucible/commit/31f38d8420e808dfb598a43d84c8282fbcafec17)), closes [#1445](https://github.com/benelabs/crucible/issues/1445) [#1446](https://github.com/benelabs/crucible/issues/1446) [#1447](https://github.com/benelabs/crucible/issues/1447) [#1448](https://github.com/benelabs/crucible/issues/1448) [#1447](https://github.com/benelabs/crucible/issues/1447) [#1448](https://github.com/benelabs/crucible/issues/1448)
+* **frontend:** add admin guards, docs viewer, and resilient reconnects ([#1575](https://github.com/benelabs/crucible/issues/1575)) ([80ffc6d](https://github.com/benelabs/crucible/commit/80ffc6de0bbda1ad6237b78b8627095b6392b68b))
+
+### Bug Fixes
+
+* **docs:** consolidate OpenAPI definitions, add ADR template, document issue triage, and add contract lifecycle integration test ([#1578](https://github.com/benelabs/crucible/issues/1578)) ([911fb41](https://github.com/benelabs/crucible/commit/911fb418aa3c3ad168be08e0cb60a87f6efec0cf)), closes [#1449](https://github.com/benelabs/crucible/issues/1449) [#1559](https://github.com/benelabs/crucible/issues/1559) [#1561](https://github.com/benelabs/crucible/issues/1561) [#1562](https://github.com/benelabs/crucible/issues/1562)
+
+## [1.43.0](https://github.com/benelabs/crucible/compare/v1.42.0...v1.43.0) (2026-12-19)
+
+### Features
+
+* add checklist ([#1576](https://github.com/benelabs/crucible/issues/1576)) ([3b258d8](https://github.com/benelabs/crucible/commit/3b258d8d0cd8a14a22ba2dcdda9eb054939f4c6f))
+
+## [1.42.0](https://github.com/benelabs/crucible/compare/v1.41.0...v1.42.0) (2026-12-19)
+
+### Features
+
+* **backend:** add audit_logs migration, ordered ws broadcast, p95/p99 histograms, and session cleanup ([#1572](https://github.com/benelabs/crucible/issues/1572)) ([ba0d79c](https://github.com/benelabs/crucible/commit/ba0d79c48de28b268b6c0065ed847150f34902ad))
+
+## [1.41.0](https://github.com/benelabs/crucible/compare/v1.40.0...v1.41.0) (2026-12-19)
+
+### Features
+
+* **backend:** add pool metrics, graceful request draining, request ID propagation, and OpenAPI response validation ([#1523](https://github.com/benelabs/crucible/issues/1523), [#1524](https://github.com/benelabs/crucible/issues/1524), [#1525](https://github.com/benelabs/crucible/issues/1525), [#1526](https://github.com/benelabs/crucible/issues/1526)) ([#1567](https://github.com/benelabs/crucible/issues/1567)) ([eb84008](https://github.com/benelabs/crucible/commit/eb840088aa73f6d4942f621bb9b49b045029660d))
+
+## [1.40.0](https://github.com/benelabs/crucible/compare/v1.39.0...v1.40.0) (2026-12-19)
+
+### Features
+
+* add per-test cost snapshot tolerance overrides, token burn & advance_time coverage, and access-controlled treasury example ([#1513](https://github.com/benelabs/crucible/issues/1513), [#1514](https://github.com/benelabs/crucible/issues/1514), [#1518](https://github.com/benelabs/crucible/issues/1518), [#1533](https://github.com/benelabs/crucible/issues/1533)) ([#1569](https://github.com/benelabs/crucible/issues/1569)) ([1cbd841](https://github.com/benelabs/crucible/commit/1cbd841023ad550b8507c6d4de44a7bbd6a5a50d))
+
+## [1.39.0](https://github.com/benelabs/crucible/compare/v1.38.0...v1.39.0) (2026-12-19)
+
+### Features
+
+* **examples:** add vesting snapshots, reentrancy guard, upgradeable and factory contracts ([#1570](https://github.com/benelabs/crucible/issues/1570)) ([5f0ef45](https://github.com/benelabs/crucible/commit/5f0ef453d77df9e72d6a0d7eadcde12022c44658))
+
+## [1.38.0](https://github.com/benelabs/crucible/compare/v1.37.5...v1.38.0) (2026-12-19)
+
+### Features
+
+* **examples:** add multisig wallet, rent optimization, event-indexed query, and rate-limited faucet ([#1571](https://github.com/benelabs/crucible/issues/1571)) ([1281aaf](https://github.com/benelabs/crucible/commit/1281aaf51ebd4783240c0a3940039f53de4a1c93))
+
+## [1.37.5](https://github.com/benelabs/crucible/compare/v1.37.4...v1.37.5) (2026-12-18)
+
+### Bug Fixes
+
+* capture inner contract events, track account nonces, normalize IPv6 rate-limit keys, and add API key rotation ([#1521](https://github.com/benelabs/crucible/issues/1521), [#1522](https://github.com/benelabs/crucible/issues/1522), [#1527](https://github.com/benelabs/crucible/issues/1527), [#1528](https://github.com/benelabs/crucible/issues/1528)) ([#1566](https://github.com/benelabs/crucible/issues/1566)) ([0a8f633](https://github.com/benelabs/crucible/commit/0a8f63359050f1652373727eaa87adf5bc1153c8))
+
 ## [1.37.4](https://github.com/benelabs/crucible/compare/v1.37.3...v1.37.4) (2026-12-17)
 
 ### Bug Fixes

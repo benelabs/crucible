@@ -31,6 +31,9 @@ use crate::{
         content_type::require_json_content_type,
         idempotency::idempotency_middleware,
         logging::logging_middleware,
+        openapi_validator::{
+            openapi_response_validation_middleware, OpenApiResponseValidator, OpenApiValidationMode,
+        },
         request_id::request_id_middleware,
     },
     app_state::ApplicationStates,
@@ -135,6 +138,11 @@ pub fn build_router(
         .route("/templates", get(contract_handlers::get_templates))
         .with_state(profiling_state.clone());
 
+    let openapi_validator = Arc::new(OpenApiResponseValidator::from_openapi(
+        &ApiDoc::openapi(),
+        OpenApiValidationMode::from_env(),
+    ));
+
     let admin_router = Router::new()
         .route("/system-stats", get(admin::get_system_stats))
         .route("/maintenance", post(admin::set_maintenance_mode))
@@ -221,41 +229,11 @@ pub fn build_router(
                 )
                 .route(
                     "/profile",
-                    post(
-                        |state: axum::extract::State<
-                            std::sync::Arc<crate::api::handlers::profiling::AppState>,
-                        >| async move {
-                            profiling::trigger_profile_collection(
-                                state,
-                                crate::api::contracts::ValidatedJson(
-                                    crate::api::contracts::ProfileTriggerRequest {
-                                        label: String::new(),
-                                        duration_secs: 0,
-                                        sample_rate_hz: 100,
-                                    },
-                                ),
-                            )
-                            .await
-                        },
-                    ),
+                    post(profiling::trigger_profile_collection),
                 )
                 .route(
                     "/contracts/benchmark",
-                    post(
-                        |state: axum::extract::State<
-                            std::sync::Arc<crate::api::handlers::profiling::AppState>,
-                        >| async move {
-                            let payload =
-                                crate::services::contract_benchmark::ContractBenchmarkRequest {
-                                    contract_id: "demo".to_string(),
-                                    benchmark_name: "smoke".to_string(),
-                                    samples: vec![],
-                                    baseline: None,
-                                    thresholds: None,
-                                };
-                            profiling::run_contract_benchmark(state, axum::Json(payload)).await
-                        },
-                    ),
+                    post(profiling::run_contract_benchmark),
                 )
                 .with_state(profiling_state.clone()),
         )
@@ -360,6 +338,10 @@ pub fn build_router(
             get(get_dashboard).with_state(dashboard_state),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .layer(middleware::from_fn_with_state(
+            openapi_validator,
+            openapi_response_validation_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             profiling_state,
             logging_middleware,
@@ -557,6 +539,83 @@ mod tests {
         // Auth middleware rejects the unauthenticated call; it must not be rejected
         // earlier with 415 by the content-type middleware.
         assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn profiling_profile_endpoint_uses_request_body() {
+        // Submitting valid values should reach the handler (not use hard-coded zeros).
+        let body = serde_json::json!({
+            "label": "ci-run",
+            "duration_secs": 30,
+            "sample_rate_hz": 50
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/profile")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Handler processes the real payload and returns 200.
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn profiling_profile_endpoint_rejects_invalid_body() {
+        // duration_secs: 0 is invalid per ProfileTriggerRequest::validate.
+        let body = serde_json::json!({
+            "label": "bad",
+            "duration_secs": 0,
+            "sample_rate_hz": 50
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/profile")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn profiling_benchmark_endpoint_uses_request_body() {
+        // Empty samples array should be rejected (service validates >= 1 sample).
+        let body = serde_json::json!({
+            "contract_id": "my-contract",
+            "benchmark_name": "smoke",
+            "samples": []
+        })
+        .to_string();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/profiling/contracts/benchmark")
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Service rejects empty samples with 400 Bad Request.
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

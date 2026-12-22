@@ -154,6 +154,8 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let states = build_application_states(db_pool.clone(), redis_client.clone(), &shared_services);
 
+    let drain_tracker = Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
+
     let app = build_router(
         states,
         config_manager,
@@ -161,14 +163,45 @@ async fn main() -> Result<(), anyhow::Error> {
         redis_client.clone(),
         sandbox_service,
         &config,
-    );
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        drain_tracker.clone(),
+        backend::api::middleware::graceful_shutdown::graceful_shutdown_middleware,
+    ));
 
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
     tracing::info!("Crucible backend listening on {addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
+    let drain_timeout = std::time::Duration::from_secs(
+        std::env::var("HTTP_DRAIN_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(config.server.worker_grace_period_secs.max(1)),
+    );
+    let drain_tracker_for_signal = drain_tracker.clone();
+
     let res = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            match drain_tracker_for_signal
+                .begin_shutdown_and_drain(drain_timeout)
+                .await
+            {
+                backend::api::middleware::graceful_shutdown::DrainOutcome::Drained => {
+                    tracing::info!("All in-flight HTTP requests drained cleanly");
+                }
+                backend::api::middleware::graceful_shutdown::DrainOutcome::TimedOut {
+                    remaining,
+                } => {
+                    tracing::warn!(
+                        remaining,
+                        timeout_secs = drain_timeout.as_secs(),
+                        "HTTP drain timeout elapsed with in-flight requests remaining"
+                    );
+                }
+            }
+        })
         .await;
     let worker_grace_period =
         std::time::Duration::from_secs(config.server.worker_grace_period_secs);

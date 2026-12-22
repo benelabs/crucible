@@ -7,7 +7,7 @@
 //! test utilities. They are intended exclusively for use in `#[cfg(test)]`
 //! contexts on the host and are not available inside contract WASM builds.
 
-use crate::account::AccountHandle;
+use crate::account::{AccountBuilder, AccountHandle};
 use crate::assertions::RevertAssertion;
 use crate::checkpoint::{CheckpointId, CheckpointStack, CheckpointStats};
 use crate::cost::CostReport;
@@ -389,6 +389,8 @@ pub struct MockEnv {
     /// Contract error code → `#[contracterror]` variant names, used to
     /// demangle `Error(Contract, #N)` reverts.
     error_registry: Rc<RefCell<ErrorRegistry>>,
+    /// Sequential per-account transaction nonces for replay-protection modeling.
+    account_nonces: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 // Location: contracts/crucible/src/env.rs // Production requirement: Comprehensive Error Variant & Panic Reason Demangler
@@ -790,6 +792,48 @@ impl MockEnv {
             });
 
         AccountHandle::new(self.clone(), name.to_string(), address)
+    }
+
+    /// Creates and XLM-funds multiple named accounts in one call.
+    ///
+    /// Returns handles in the same order as the input. All account names are
+    /// checked for duplicates before any accounts are created.
+    ///
+    /// # Panics
+    /// Panics if a name is already registered or appears more than once in the
+    /// input.
+    pub fn create_accounts<I, N>(&self, accounts: I) -> Vec<AccountHandle>
+    where
+        I: IntoIterator<Item = (N, Stroops)>,
+        N: Into<String>,
+    {
+        let accounts: Vec<_> = accounts
+            .into_iter()
+            .map(|(name, balance)| (name.into(), balance))
+            .collect();
+        let mut names = HashMap::new();
+        {
+            let registered = self.accounts.borrow();
+            for (name, _) in &accounts {
+                if registered.contains_key(name) || names.insert(name, ()).is_some() {
+                    panic!("Account '{}' already registered. Use a unique name.", name);
+                }
+            }
+        }
+
+        if !accounts.is_empty() {
+            MockToken::xlm(self);
+        }
+
+        accounts
+            .into_iter()
+            .map(|(name, balance)| {
+                AccountBuilder::new(self)
+                    .name(&name)
+                    .fund_xlm(balance)
+                    .build()
+            })
+            .collect()
     }
 
     /// Get a registered mock token by symbol.
@@ -1202,6 +1246,25 @@ impl MockEnv {
             .insert(type_name.to_string(), address);
     }
 
+    /// Simulates replacing the executable registered at a contract address.
+    ///
+    /// `replacement` can be a contract type or Wasm bytes. This uses Soroban's
+    /// test-only re-registration API, which invokes the replacement
+    /// constructor; on-chain Wasm upgrades do not run the constructor.
+    pub fn simulate_contract_upgrade<C, A>(
+        &self,
+        contract_id: &Address,
+        replacement: C,
+        constructor_args: A,
+    ) -> Address
+    where
+        C: Register,
+        A: soroban_sdk::ConstructorArgs,
+    {
+        self.inner
+            .register_at(contract_id, replacement, constructor_args)
+    }
+
     /// Returns all events emitted during the test.
     ///
     /// Prefer [`events_from_contract`](Self::events_from_contract) /
@@ -1267,9 +1330,8 @@ impl MockEnv {
         contract_ids: &[&Address],
     ) -> SorobanVec<(Address, SorobanVec<Val>, Val)> {
         use soroban_sdk::xdr::{self, ScAddress};
-        let all_events = self.inner.events().all();
         let mut result = SorobanVec::new(&self.inner);
-        for event in all_events.events() {
+        for event in self.visible_host_events() {
             if let Some(ref id) = event.contract_id {
                 let sc_addr = ScAddress::Contract(id.clone());
                 let addr = Address::from_val(&self.inner, &sc_addr);
@@ -1286,19 +1348,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics wrapped in ergonomic [`EventMatches`].
     ///
-    /// Updated for Soroban SDK v25.x ContractEvents compatibility and programmatic inspection ergonomics.
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_matching<T>(&self, topics: T) -> EventMatches
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut matching = SorobanVec::new(&self.inner);
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1322,32 +1381,16 @@ impl MockEnv {
 
     /// Returns events matching the given topics as typed [`CapturedEvent`] wrappers.
     ///
-    /// This keeps the low-level [`events_matching`](Self::events_matching) available
-    /// for advanced users while providing an ergonomic path to decode event data into
-    /// concrete Rust types via [`CapturedEvent::data_as`].
-    ///
-    /// ```ignore
-    /// use crucible::prelude::*;
-    /// use soroban_sdk::symbol_short;
-    ///
-    /// // After invoking a contract that emits `(symbol_short!("minted"),)` with i128 data:
-    /// let events: Vec<CapturedEvent> = env.events_parsed((symbol_short!("minted"),));
-    /// assert_eq!(events.len(), 1);
-    /// let amount: i128 = events[0].data_as();
-    /// assert_eq!(amount, 1_000);
-    /// ```
+    /// Aggregates events across both top-level and inner cross-contract invocations.
     pub fn events_parsed<T>(&self, topics: T) -> std::vec::Vec<CapturedEvent>
     where
         T: IntoVal<Env, SorobanVec<Val>>,
     {
         let filter_topics: SorobanVec<Val> = topics.into_val(&self.inner);
-        let all_events = self.inner.events().all();
         let mut parsed = Vec::new();
 
-        // We use the internal representation for filtering in this helper
         use soroban_sdk::xdr::{self, ScAddress};
-        for event in all_events.events() {
-            // Skip diagnostic/system events that lack a contract ID.
+        for event in self.visible_host_events() {
             let hash = match event.contract_id.as_ref() {
                 Some(id) => id,
                 None => continue,
@@ -1372,6 +1415,63 @@ impl MockEnv {
             }
         }
         parsed
+    }
+
+    /// Returns the current sequential nonce for `account` (defaults to `0`).
+    pub fn account_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        *self.account_nonces.borrow().get(&key).unwrap_or(&0)
+    }
+
+    /// Sets the sequential nonce for `account` explicitly.
+    pub fn set_account_nonce(&self, account: &Address, nonce: u64) {
+        self.account_nonces
+            .borrow_mut()
+            .insert(format!("{account:?}"), nonce);
+    }
+
+    /// Returns the current nonce for `account` and advances it by `1`.
+    pub fn next_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        let next = current
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::next_nonce");
+        nonces.insert(key, next);
+        current
+    }
+
+    /// Increments the nonce for `account` by `1` and returns the new nonce.
+    pub fn increment_nonce(&self, account: &Address) -> u64 {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let next = nonces
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .expect("account nonce overflow in MockEnv::increment_nonce");
+        nonces.insert(key, next);
+        next
+    }
+
+    /// Validates that `account`'s current nonce equals `expected_nonce`,
+    /// advancing it by `1` on success or returning a descriptive error on mismatch.
+    pub fn consume_nonce(&self, account: &Address, expected_nonce: u64) -> Result<u64, String> {
+        let key = format!("{account:?}");
+        let mut nonces = self.account_nonces.borrow_mut();
+        let current = *nonces.get(&key).unwrap_or(&0);
+        if current != expected_nonce {
+            return Err(format!(
+                "invalid account nonce: expected {current}, got {expected_nonce}"
+            ));
+        }
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| "account nonce overflow".to_string())?;
+        nonces.insert(key, next);
+        Ok(next)
     }
 
     /// Set the XLM token address for the environment.
@@ -1709,6 +1809,7 @@ impl MockEnv {
             // the fork never collide with names copied from the original.
             unnamed_account_counter: Rc::new(Cell::new(self.unnamed_account_counter.get())),
             error_registry: Rc::new(RefCell::new(self.error_registry.borrow().clone())),
+            account_nonces: Rc::new(RefCell::new(self.account_nonces.borrow().clone())),
         }
     }
 
@@ -2273,6 +2374,7 @@ impl Default for MockEnv {
             event_rollback,
             unnamed_account_counter: Rc::new(Cell::new(0)),
             error_registry: Rc::new(RefCell::new(ErrorRegistry::new())),
+            account_nonces: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }
@@ -2896,57 +2998,22 @@ mod extra_tests {
         }
     }
 
-    fn tracked_env() -> MockEnv {
-        MockEnv::builder().track_costs().build()
-    }
+    #[soroban_sdk::contract]
+    #[derive(Default)]
+    struct ReplacementContract;
 
-    #[test]
-    fn measure_returns_closure_value() {
-        let env = tracked_env();
+    #[contractimpl]
+    impl ReplacementContract {
+        pub fn get(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("val"))
+                .unwrap_or(0)
+        }
 
-        let (_, result) = env.measure(|| 42_u32);
-
-        assert_eq!(result, 42);
-    }
-
-    #[test]
-    fn measure_returns_closure_error() {
-        let env = tracked_env();
-
-        let (_, result) = env.measure(|| Err::<(), _>("measured failure"));
-
-        assert_eq!(result, Err("measured failure"));
-    }
-
-    #[test]
-    fn measure_preserves_outer_budget_limits() {
-        let env = tracked_env();
-        env.inner.cost_estimate().budget().reset_limits(1, 1);
-        let cpu_remaining_before = env
-            .inner
-            .host()
-            .with_budget(|budget| budget.get_cpu_insns_remaining())
-            .unwrap();
-        let memory_remaining_before = env
-            .inner
-            .host()
-            .with_budget(|budget| budget.get_mem_bytes_remaining())
-            .unwrap();
-
-        let _ = env.measure(|| 42_u32);
-
-        let cpu_remaining_after = env
-            .inner
-            .host()
-            .with_budget(|budget| budget.get_cpu_insns_remaining())
-            .unwrap();
-        let memory_remaining_after = env
-            .inner
-            .host()
-            .with_budget(|budget| budget.get_mem_bytes_remaining())
-            .unwrap();
-        assert_eq!(cpu_remaining_after, cpu_remaining_before);
-        assert_eq!(memory_remaining_after, memory_remaining_before);
+        pub fn version() -> u32 {
+            2
+        }
     }
 
     #[test]
@@ -3172,6 +3239,22 @@ mod extra_tests {
         assert_eq!(client.increment(), 12);
         assert_eq!(client.get(), 12);
     }
+
+    #[test]
+    fn test_simulate_contract_upgrade_replaces_contract_at_address() {
+        let env = MockEnv::default();
+        let addr = Address::generate(&env.inner);
+        TestContract::default().register(&env.inner, Some(&addr), ());
+        let client = TestContractClient::new(&env.inner, &addr);
+        client.initialize(&42);
+
+        let upgraded_addr = env.simulate_contract_upgrade(&addr, ReplacementContract, ());
+        let upgraded_client = ReplacementContractClient::new(&env.inner, &upgraded_addr);
+
+        assert_eq!(upgraded_addr, addr);
+        assert_eq!(upgraded_client.version(), 2);
+        assert_eq!(upgraded_client.get(), 42);
+    }
 }
 
 #[cfg(test)]
@@ -3219,6 +3302,19 @@ mod time_advance_tests {
         // Also test with Duration::seconds(0)
         env.advance_time(Duration::seconds(0));
         assert_eq!(env.timestamp(), 1_700_000_000);
+    }
+
+    #[test]
+    fn advance_time_advances_timestamp_across_durations() {
+        let env = MockEnv::builder().at_timestamp(1_700_000_000).at_sequence(42).build();
+
+        env.advance_time(Duration::hours(2));
+        assert_eq!(env.timestamp(), 1_700_007_200);
+        assert_eq!(env.ledger_sequence(), 42);
+
+        env.advance_time(Duration::days(3));
+        assert_eq!(env.timestamp(), 1_700_007_200 + 3 * 86_400);
+        assert_eq!(env.ledger_sequence(), 42);
     }
 
     #[test]

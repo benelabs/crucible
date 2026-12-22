@@ -103,6 +103,7 @@ describe('TransactionSimulator', () => {
     expect(runBtn).toHaveTextContent('Simulating Invocation...');
     expect(runBtn).toBeDisabled();
     expect(screen.getByTestId('simulating-results')).toBeInTheDocument();
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update applied');
 
     // Wait for mock VM execution (approx 900ms)
     await waitFor(() => {
@@ -114,6 +115,7 @@ describe('TransactionSimulator', () => {
     const badge = screen.getByTestId('sim-status-badge');
     expect(badge).toHaveTextContent('Success');
     expect(badge).toHaveClass('success');
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update committed');
 
     // Verify numerical metrics
     expect(screen.getByTestId('metric-ram')).toHaveTextContent(/KB/);
@@ -164,6 +166,7 @@ describe('TransactionSimulator', () => {
     // Console logs must document failure
     const consoleBox = screen.getByTestId('vm-console');
     expect(consoleBox.textContent).toContain('Auth verification failed! Missing valid signature for account: [alice]');
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update rolled back');
   });
 
   it('triggers specific business logic errors such as self-transfer', async () => {

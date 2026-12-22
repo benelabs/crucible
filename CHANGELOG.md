@@ -1,3 +1,9 @@
+## [1.44.1](https://github.com/benelabs/crucible/compare/v1.44.0...v1.44.1) (2026-12-22)
+
+### Bug Fixes
+
+* **frontend:** replace random gas estimates with deterministic API data ([#1597](https://github.com/benelabs/crucible/issues/1597)) ([774df7a](https://github.com/benelabs/crucible/commit/774df7a096986fefd893f2881ed03c622871159d))
+
 ## [1.44.0](https://github.com/benelabs/crucible/compare/v1.43.0...v1.44.0) (2026-12-19)
 
 ### Features

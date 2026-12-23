@@ -94,6 +94,22 @@ impl TokenBucketRateLimiter {
             .clone()
     }
 
+    /// Initialize the global shared rate limiter with a real Redis client so
+    /// limits are coordinated across replicas instead of each process
+    /// tracking its own local-memory buckets.
+    ///
+    /// Must be called before the first call to [`Self::global`] (typically
+    /// during router construction); later calls are no-ops since
+    /// [`OnceLock`] only accepts its first value. Per-request tier
+    /// resolution (see [`resolve_rate_limit_tier`]) still picks the
+    /// capacity/refill config dynamically — this only wires the backing
+    /// store, not a fixed config, so Anonymous/FreeTier/Standard/Enterprise
+    /// quotas keep applying correctly.
+    pub fn init_global(redis_client: Option<redis::Client>) {
+        let _ = SHARED_LIMITER
+            .set(Arc::new(Self::new(redis_client, RateLimitConfig::default())));
+    }
+
     pub fn config(&self) -> &RateLimitConfig {
         &self.config
     }

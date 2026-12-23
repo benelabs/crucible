@@ -37,6 +37,7 @@ use crate::{
         openapi_validator::{
             openapi_response_validation_middleware, OpenApiResponseValidator, OpenApiValidationMode,
         },
+        rate_limit::{rate_limit_middleware, TokenBucketRateLimiter},
         request_id::request_id_middleware,
     },
     app_state::ApplicationStates,
@@ -122,6 +123,7 @@ pub fn build_router(
         redis_client.clone(),
     )));
     stellar::init_faucet_pool_with_redis(redis_client.clone());
+    TokenBucketRateLimiter::init_global(Some(redis_client.clone()));
     let deploy_health_state = Arc::new(deploy_health::DeployHealthState::new(
         db_pool.clone(),
         redis_client.clone(),
@@ -207,6 +209,14 @@ pub fn build_router(
                     "/api/v1/jobs/dlq/replay",
                     post(crate::workers::retry::handle_dlq_replay),
                 )
+                // Replaying dead-letter-queue jobs is an operational action,
+                // not something any caller should be able to trigger just
+                // by knowing the path — it previously relied on obscurity
+                // alone.
+                .route_layer(middleware::from_fn_with_state(
+                    admin_auth_state.clone(),
+                    require_admin_auth,
+                ))
                 .with_state(dlq_coordinator),
         )
         .merge(
@@ -308,6 +318,14 @@ pub fn build_router(
                 )
                 .with_state(dashboard_state.clone()),
         )
+        .nest(
+            "/api/v1/audit",
+            audit::routes(audit_service).route_layer(middleware::from_fn_with_state(
+                admin_auth_state,
+                require_admin_auth,
+            )),
+        )
+        .nest("/api/v1/metrics", crate::services::metrics::router())
         .nest("/api/v1/audit", audit::routes(audit_service))
         .nest(
             "/api/v1/metrics",
@@ -390,6 +408,11 @@ pub fn build_router(
         .layer(middleware::from_fn(require_json_content_type))
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
+        // Rate limiting runs right after CORS (the outermost layer) and
+        // before tracing/content-type/logging/OpenAPI validation, so a
+        // flooding or credential-stuffing client is rejected as cheaply as
+        // possible, before any of that per-request work happens.
+        .layer(middleware::from_fn(rate_limit_middleware))
         .layer(cors)
         .layer(middleware::from_fn_with_state(
             maintenance_state,

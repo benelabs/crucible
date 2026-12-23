@@ -18,11 +18,13 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { DemoModeBanner } from './components/DemoModeBanner';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
+import { AsyncLoadingState } from './components/AsyncLoadingState';
+import { DeploymentStatusWidget } from './components/DeploymentStatusWidget';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
 import './App.css';
 
-type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin';
+type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin' | 'deployments';
 
 function readPortalUser(): PortalUser | null {
   try {
@@ -145,6 +147,7 @@ function App() {
             <BookOpen size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
             Tutorial
           </button>
+          <button type="button" className={`tab-btn ${activeTab === 'deployments' ? 'active' : ''}`} onClick={() => setActiveTab('deployments')} data-testid="tab-deployments">Deployments</button>
           <button
             type="button"
             className={`tab-btn ${activeTab === 'events' ? 'active' : ''}`}
@@ -306,7 +309,7 @@ function App() {
 
               <div className="terminal-side glass-panel" data-testid="compiler-result">
                 <h3>Build Output Logs</h3>
-                {compileResult ? (
+                {compiling ? <AsyncLoadingState label="Compiling contract…" /> : compileResult ? (
                   <div className="build-output-wrapper">
                     <div className="build-metrics-row">
                       <div className="metric-pill">
@@ -373,7 +376,7 @@ function App() {
 
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">
                 <h3>Vulnerability & Audit Report</h3>
-                {analyzeResult ? (
+                {analyzing ? <AsyncLoadingState label="Analyzing dependencies…" /> : analyzeResult ? (
                   <div className="audit-output-wrapper">
                     <div className="audit-metrics-row">
                       <div className="metric-pill">
@@ -412,6 +415,7 @@ function App() {
 
         {activeTab === 'graph' && <DependencyGraphVisualizer />}
         {activeTab === 'docs' && <ContractDocumentationViewer />}
+        {activeTab === 'deployments' && <DeploymentStatusWidget />}
         {activeTab === 'admin' && (
           <AdminRouteGuard user={portalUser}>
             <section className="container-panel" data-testid="admin-dashboard">

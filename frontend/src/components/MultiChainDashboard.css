@@ -231,6 +231,16 @@
   box-shadow: 0 0 8px #ef4444;
 }
 
+.status-dot.unknown {
+  background-color: #94a3b8;
+}
+
+.network-metrics-note {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  margin: 12px 0 0;
+}
+
 .status-text {
   font-size: 0.75rem;
   font-weight: 500;

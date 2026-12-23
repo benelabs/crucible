@@ -9,6 +9,7 @@ import {
   AreaChart,
 } from 'recharts';
 import { Zap, Activity, Cpu, Shield, ArrowRight } from 'lucide-react';
+import { useDemoMode } from '../hooks/useDemoMode';
 import './GasCostEstimator.css';
 
 export type ComplexityRisk = 'Low' | 'Medium' | 'High';
@@ -59,6 +60,20 @@ const CONTRACT_TYPES: ReadonlyArray<{
   { id: 'custom', name: 'Custom Logic', baseGas: 12000, risk: 'High' },
 ];
 
+export const GasCostEstimator: React.FC = () => {
+  const demoMode = useDemoMode();
+  const [selectedContract, setSelectedContract] = useState(contractTypes[0].id);
+  const [complexity, setComplexity] = useState(1);
+  const [isSimulating, setIsSimulating] = useState(false);
+
+  const contract = contractTypes.find(c => c.id === selectedContract)!;
+
+  // No real RPC-based cost simulator is wired up yet, so outside demo mode we
+  // show nothing rather than a randomized number dressed up as a measurement.
+  const estimatedCost = useMemo(() => {
+    if (!demoMode) return null;
+    return Math.floor(contract.baseGas * complexity * (1 + (Math.random() * 0.1)));
+  }, [demoMode, contract.baseGas, complexity, isSimulating]); // added isSimulating to trigger re-calc on simulate
 function isGasEstimatePayload(value: unknown): value is GasEstimatePayload {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
@@ -181,6 +196,12 @@ export const GasCostEstimator: React.FC<GasCostEstimatorProps> = ({
   };
 
   const chartData = useMemo(() => {
+    if (!demoMode) return [];
+    return historicalData.map(d => ({
+      ...d,
+      projected: d.cost * (complexity * 0.8 + 0.2)
+    }));
+  }, [demoMode, complexity]);
     const baseSeries = dataSource === 'sample' ? SAMPLE_HISTORICAL_DATA : historySeries;
     return baseSeries.map((point) => ({
       ...point,
@@ -284,6 +305,13 @@ export const GasCostEstimator: React.FC<GasCostEstimatorProps> = ({
                 {isSampleData ? 'Sample Data' : `${dataSource.toUpperCase()} Estimate`}
               </span>
             </div>
+            {demoMode ? (
+              <div className="result-value" data-testid="estimated-cost">
+                {estimatedCost!.toLocaleString()} <span className="unit">stroops</span>
+              </div>
+            ) : (
+              <div className="result-value-empty" data-testid="estimated-cost-unavailable">
+                No live cost simulator connected. Enable demo mode to preview with simulated data.
 
             {error ? (
               <div role="alert" className="error-state" data-testid="estimator-error">
@@ -298,6 +326,12 @@ export const GasCostEstimator: React.FC<GasCostEstimatorProps> = ({
           </div>
 
           <div className="chart-container" data-testid="chart-container">
+            <h4 className="chart-title">Cost Projection Analysis</h4>
+            {!demoMode && (
+              <p className="chart-empty-note" data-testid="chart-empty-note">
+                Historical cost data requires demo mode or a real RPC metrics source.
+              </p>
+            )}
             <h4 className="chart-title">
               {isSampleData ? 'Cost Projection Analysis (Sample)' : 'Cost Projection Analysis'}
             </h4>

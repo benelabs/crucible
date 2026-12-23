@@ -1,3 +1,9 @@
+## [1.45.0](https://github.com/benelabs/crucible/compare/v1.44.2...v1.45.0) (2026-12-23)
+
+### Features
+
+* **frontend:** explorer fallback, e2e, CI and panel states ([#1584](https://github.com/benelabs/crucible/issues/1584)) ([7b5ba4c](https://github.com/benelabs/crucible/commit/7b5ba4cbe35974342a32ef002c0f0cdbb4ce1349))
+
 ## [1.44.2](https://github.com/benelabs/crucible/compare/v1.44.1...v1.44.2) (2026-12-23)
 
 ### Bug Fixes

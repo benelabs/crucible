@@ -105,6 +105,40 @@ criterion_group!(benches, bench_mock_env_builder);
 criterion_main!(benches);
 ```
 
+## Frontend
+
+The dashboard lives in `frontend/` (Vite + React + TypeScript). Use Node 22, which is pinned in `frontend/.nvmrc`.
+
+```sh
+cd frontend
+npm ci --legacy-peer-deps   # the flag is needed: i18next has an optional typescript@^5 peer
+npm run lint
+npx vitest run --coverage   # thresholds are set in frontend/vite.config.ts
+npx vite build              # `npm run build` also runs `tsc -b`, which currently fails on main
+```
+
+`Frontend Checks` (`.github/workflows/frontend-checks.yml`) runs `frontend / check` (lint, unit tests with coverage, build) and `frontend / e2e` on pull requests that touch `frontend/**`. Failed e2e runs upload Playwright traces, screenshots and the HTML report as the `playwright-failure-artifacts` artifact.
+
+To make these required, add `frontend / check` and `frontend / e2e` as required status checks for `main` in the branch protection settings.
+
+### End-to-end tests
+
+The specs in `frontend/e2e/` run in Chromium against `vite preview`. Backend responses come from `frontend/e2e/mockBackend.ts`, which answers `http://localhost:3000` requests inside the browser, so no API server is needed.
+
+```sh
+cd frontend
+npx vite build
+npx playwright install chromium          # or set PLAYWRIGHT_CHROME_PATH to an installed Chrome
+npm run test:e2e -- --project=chromium
+npx playwright show-report               # after a failure
+```
+
+To add a flow, mock the endpoint it calls with `mockBackend(page)` and `backend.reply(PATH, { status, body })`, then drive the UI in `e2e/app.spec.ts`. Keep specs few and focused on the user-visible outcome.
+
+### Block explorer behaviour
+
+`BlockExplorer3D` shows a list of blocks instead of the canvas when WebGL is unavailable. When `prefers-reduced-motion: reduce` is set, the block animation is paused and the rotate control is disabled; zoom and selection still work. The render loop stops on unmount and while the tab is hidden.
+
 ## Workspace Structure
 
 | Crate | Description |

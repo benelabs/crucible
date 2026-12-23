@@ -5,10 +5,15 @@
 //! tests without booting a database, Redis connection, or HTTP listener.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    http::StatusCode,
     middleware,
-    routing::{get, post, put},
+    middleware::Next,
+    response::Response,
+    routing::{get, post},
     Router,
 };
 use redis::Client as RedisClient;
@@ -396,6 +401,7 @@ pub fn build_router(
             get(get_dashboard).with_state(dashboard_state),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .fallback(crate::api::errors::api_fallback)
         .layer(middleware::from_fn_with_state(
             openapi_validator,
             openapi_response_validation_middleware,
@@ -415,6 +421,25 @@ pub fn build_router(
         .layer(middleware::from_fn(rate_limit_middleware))
         .layer(cors)
         .layer(middleware::from_fn_with_state(
+            Duration::from_millis(config.server.request_timeout_ms),
+            request_timeout_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(config.server.max_body_size))
+}
+
+async fn request_timeout_middleware(
+    State(timeout): State<Duration>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match tokio::time::timeout(timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => crate::api::errors::make_error_response(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_timeout",
+            "The request exceeded the configured time limit",
+        ),
+    }
             maintenance_state,
             maintenance_mode_middleware,
         ))
@@ -555,6 +580,87 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn build_router_returns_json_for_unknown_api_paths() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert!(response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json"));
+    }
+
+    #[tokio::test]
+    async fn build_router_returns_html_for_unknown_non_api_paths() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert!(response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+    }
+
+    #[tokio::test]
+    async fn request_timeout_middleware_returns_request_timeout() {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    "completed"
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                Duration::from_millis(10),
+                request_timeout_middleware,
+            ));
+
+        let response = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn default_body_limit_rejects_oversized_requests() {
+        let app = Router::new()
+            .route("/", post(|_: String| async { "completed" }))
+            .layer(DefaultBodyLimit::max(4));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/")
+                    .body(Body::from("12345"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

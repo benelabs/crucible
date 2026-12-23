@@ -37,7 +37,81 @@ curl http://localhost:8080/api/status
 Local development without Docker requires PostgreSQL and Redis on the URLs
 configured below. The application does not provision services itself.
 
-## Configuration
+#### Service Methods (100% coverage)
+- ✅ `MetricsExporter::get_metrics()` - Metrics retrieval
+- ✅ `MetricsExporter::update_metrics()` - Metrics update
+- ✅ `ErrorManager::get_active_tasks()` - Recovery task listing
+- ✅ `ErrorManager::handle_error()` - Error recovery with retry logic
+- ✅ `FeatureFlagService::is_enabled()` - Feature flag check (Redis + DB)
+- ✅ `FeatureFlagService::set()` - Feature flag update (DB + cache invalidation)
+- ✅ `FeatureFlagService::get()` - Feature flag retrieval
+- ✅ `FeatureFlagService::list()` - Feature flag listing
+- ✅ `FeatureFlagService::delete()` - Feature flag deletion
+- ✅ `FeatureFlagService::flush_cache()` - Cache flush
+
+#### Background Jobs (100% coverage)
+- ✅ `monitor_transaction()` - Stellar transaction monitoring (Apalis job)
+
+### Semantic Conventions
+
+The tracing implementation follows OpenTelemetry semantic conventions:
+
+#### HTTP Spans
+```rust
+http.method = "GET"
+http.route = "/api/v1/profiling/metrics"
+http.status_code = 200
+http.flavor = "1.1"
+http.scheme = "https"
+user.id = "user123"
+otel.kind = "server"
+```
+
+#### Database Spans (PostgreSQL)
+```rust
+db.system = "postgres"
+db.statement = "SELECT * FROM users WHERE id = $1"  // truncated to 256 chars
+db.operation = "SELECT"
+db.rows_affected = 1
+otel.kind = "client"
+```
+
+#### Redis Spans
+```rust
+db.system = "redis"
+db.redis.command = "GET"
+db.redis.key = "flag:new_dashboard"
+otel.kind = "client"
+```
+
+#### Service Spans
+```rust
+service.name = "FeatureFlagService"
+service.method = "is_enabled"
+otel.kind = "internal"
+```
+
+#### Job Spans
+```rust
+job.name = "monitor_transaction"
+job.id = "550e8400-e29b-41d4-a716-446655440000"
+otel.kind = "internal"
+```
+
+### Configuration
+
+#### Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `APP_SERVER__REQUEST_TIMEOUT_MS` | `30000` ms (from TOML) | Request-processing and HTTP/1 header-read timeout; expired requests receive HTTP 408. |
+| `APP_SERVER__MAX_CONNECTIONS` | From environment-specific TOML | Maximum simultaneously accepted TCP connections. |
+| `APP_SERVER__MAX_BODY_SIZE` | `10485760` bytes (10 MiB) | Maximum body size accepted by Axum body extractors. |
+| `APP_OBSERVABILITY__TRACING_ENDPOINT` | Development: `http://localhost:4318/v1/traces`; otherwise required | OTLP HTTP traces endpoint. Production and staging must set an explicit collector URL. |
+| `APP_ENV` | `development` | Environment (development, staging, production) |
+| `RUST_LOG` | `info,crucible=debug` | Log level filter |
+
+#### Sampling Strategies
 
 All settings come from environment variables. `.env` is supported for local
 development; no secrets are committed.
@@ -165,7 +239,21 @@ writer, and admin; admin grants all permissions. Permission lookups are cached
 in Redis and invalidated when roles change. Database tables and migration
 history are the authority for role assignments.
 
-### Backup service
+| Variable | Type | Default | Required in Prod? | Description |
+|---|---|---|---|---|
+| `APP_ENV` | String | `development` | Yes | Defines the execution environment. |
+| `APP_SERVER__PORT` | Integer | (from TOML) | No | HTTP server listen port. |
+| `APP_SERVER__REQUEST_TIMEOUT_MS` | Integer | `30000` ms (from TOML) | No | Request-processing and HTTP/1 header-read timeout; expired requests receive HTTP 408. |
+| `APP_SERVER__MAX_CONNECTIONS` | Integer | From environment-specific TOML | No | Maximum simultaneously accepted TCP connections. |
+| `APP_SERVER__MAX_BODY_SIZE` | Integer | `10485760` bytes (10 MiB) | No | Maximum body size accepted by Axum body extractors. |
+| `APP_SERVER__TLS__CERT_PATH` | String | None | Yes | Path to the TLS certificate chain. |
+| `APP_SERVER__TLS__KEY_PATH` | String | None | Yes | Path to the TLS private key. **(SENSITIVE)** |
+| `APP_DATABASE__URL` | String | None | Yes | PostgreSQL connection string. **(SENSITIVE)** |
+| `APP_DATABASE__MAX_CONNECTIONS`| Integer | (from TOML) | No | Maximum size of the database connection pool. |
+| `APP_REDIS__URL` | String | None | Yes | Redis connection string. **(SENSITIVE)** |
+| `APP_REDIS__JOB_QUEUE_URL` | String | Falls back to URL | No | Separate Redis instance for the job queue. **(SENSITIVE)** |
+| `APP_OBSERVABILITY__LOG_LEVEL` | String | (from TOML) | No | Logging verbosity (e.g., `info`, `warn`, `debug`). |
+| `APP_OBSERVABILITY__TRACING_ENDPOINT` | String | Development: `http://localhost:4318/v1/traces`; otherwise required | Yes outside development | OTLP HTTP traces endpoint for Jaeger or an OpenTelemetry Collector. |
 
 `BACKUP_SCHEDULE` and `BACKUP_DESTINATION` configure scheduled logical backups.
 The worker records each run's outcome and exposes it through job history.

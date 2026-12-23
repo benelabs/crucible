@@ -901,8 +901,8 @@ impl MockEnv {
     /// Enable mock authorization for the duration of a closure, then restore
     /// the previous auth state.
     ///
-    /// The prior auth state is restored on normal return and on unwind, so a
-    /// panicking closure cannot leak the bypass into later operations.
+    /// After `f` returns or unwinds, `mock_auths(&[])` is called so that
+    /// subsequent `require_auth()` calls are enforced normally.
     ///
     /// # Example
     /// ```rust,ignore
@@ -2353,6 +2353,13 @@ impl MockAuthGuard {
     }
 }
 
+impl MockAuthGuard {
+    pub(crate) fn new(env: &Env) -> Self {
+        env.mock_all_auths();
+        Self { env: env.clone() }
+    }
+}
+
 impl Drop for MockAuthGuard {
     fn drop(&mut self) {
         if let Some(saved) = self.saved.take() {
@@ -3446,6 +3453,20 @@ mod auth_scope_tests {
             auths.is_empty(),
             "auth bypass must be cleared after with_mock_all_auths"
         );
+    }
+
+    #[test]
+    fn with_mock_all_auths_clears_during_unwind() {
+        extern crate std;
+        use std::panic;
+
+        let env = MockEnv::default();
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            env.with_mock_all_auths(|| panic!("test panic"));
+        }));
+
+        assert!(result.is_err());
+        assert!(env.inner().auths().is_empty());
     }
 
     #[test]

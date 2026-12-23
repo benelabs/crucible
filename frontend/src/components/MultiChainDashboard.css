@@ -231,6 +231,9 @@
   box-shadow: 0 0 8px #ef4444;
 }
 
+.status-dot.pending {
+  background-color: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
 .status-dot.unknown {
   background-color: #94a3b8;
 }
@@ -246,6 +249,12 @@
   font-weight: 500;
   color: #94a3b8;
   text-transform: capitalize;
+}
+
+.network-error {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 0.8rem;
 }
 
 .card-details {

@@ -895,3 +895,32 @@
 .console-line.error {
   color: #f87171; /* red */
 }
+
+.optimistic-update-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 0.8rem;
+}
+
+.optimistic-update-banner strong {
+  color: #f8fafc;
+}
+
+.optimistic-update-banner.pending {
+  border-color: #0ea5e9;
+}
+
+.optimistic-update-banner.committed {
+  border-color: #10b981;
+}
+
+.optimistic-update-banner.rolled-back {
+  border-color: #ef4444;
+}

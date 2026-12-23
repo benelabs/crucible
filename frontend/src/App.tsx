@@ -16,11 +16,15 @@ import { ContractDocumentationViewer } from './components/ContractDocumentationV
 import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { ThemeToggle } from './components/ThemeToggle';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
+import { DemoModeBanner } from './components/DemoModeBanner';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
+import { AsyncLoadingState } from './components/AsyncLoadingState';
+import { DeploymentStatusWidget } from './components/DeploymentStatusWidget';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
 import './App.css';
 
-type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin';
+type Tab = 'tutorial' | 'events' | 'simulator' | 'metrics' | 'multichain' | 'abi' | 'compiler' | 'dependencies' | 'graph' | 'wallet' | 'abiform' | 'flowchart' | 'debugger' | 'docs' | 'admin' | 'deployments';
 
 function readPortalUser(): PortalUser | null {
   try {
@@ -235,6 +239,7 @@ function App() {
         <div className="header-brand">
           <h1>{t('app.title', 'Crucible')} Developer Portal</h1>
           <div className="header-badge">Soroban Toolchain</div>
+          <DemoModeBanner />
           <LanguageSwitcher />
           <ThemeToggle />
         </div>
@@ -248,6 +253,7 @@ function App() {
             <BookOpen size={15} style={{ marginRight: '6px', verticalAlign: 'middle' }} />
             Tutorial
           </button>
+          <button type="button" className={`tab-btn ${activeTab === 'deployments' ? 'active' : ''}`} onClick={() => setActiveTab('deployments')} data-testid="tab-deployments">Deployments</button>
           <button
             type="button"
             className={`tab-btn ${activeTab === 'events' ? 'active' : ''}`}
@@ -349,7 +355,9 @@ function App() {
           </button>
         </nav>
       </header>
-      
+
+      <NetworkStatusBanner />
+
       <main className="app-main">
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
@@ -420,6 +428,7 @@ function App() {
                   />
                 )}
                 {compile.kind === 'success' && (
+                {compiling ? <AsyncLoadingState label="Compiling contract…" /> : compileResult ? (
                   <div className="build-output-wrapper">
                     <div className="build-metrics-row">
                       <div className="metric-pill">
@@ -500,6 +509,7 @@ function App() {
                   />
                 )}
                 {analyze.kind === 'success' && (
+                {analyzing ? <AsyncLoadingState label="Analyzing dependencies…" /> : analyzeResult ? (
                   <div className="audit-output-wrapper">
                     <div className="audit-metrics-row">
                       <div className="metric-pill">
@@ -546,6 +556,7 @@ function App() {
 
         {activeTab === 'graph' && <DependencyGraphVisualizer />}
         {activeTab === 'docs' && <ContractDocumentationViewer />}
+        {activeTab === 'deployments' && <DeploymentStatusWidget />}
         {activeTab === 'admin' && (
           <AdminRouteGuard user={portalUser}>
             <section className="container-panel" data-testid="admin-dashboard">

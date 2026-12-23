@@ -39,5 +39,14 @@ export default defineConfig({
     command: 'npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !isCI,
+    // Demo mode (issue #1429) is enabled for e2e runs because app.spec.ts's
+    // wallet-connection and integration flows exercise the simulated
+    // connect/disconnect path on purpose; it must stay off in real builds.
+    command: 'npm run dev',
+    url: 'http://localhost:5173',
+    reuseExistingServer: !process.env.CI,
+    env: {
+      VITE_DEMO_MODE: 'true',
+    },
   },
 });

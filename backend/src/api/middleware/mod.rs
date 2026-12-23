@@ -4,6 +4,7 @@ pub mod content_type;
 pub mod graceful_shutdown;
 pub mod idempotency;
 pub mod logging;
+pub mod maintenance;
 pub mod openapi_validator;
 pub mod permissions;
 pub mod rate_limit;

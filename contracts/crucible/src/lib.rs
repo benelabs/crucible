@@ -1,6 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 pub use soroban_sdk;
+pub mod arithmetic;
 
 #[cfg(feature = "std")]
 pub mod account;

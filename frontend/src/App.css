@@ -45,6 +45,52 @@
   border: 1px solid rgba(94, 234, 212, 0.22);
 }
 
+.demo-mode-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(251, 191, 36, 0.12);
+  color: #fbbf24;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.network-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 24px;
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  border-bottom: 1px solid rgba(239, 68, 68, 0.3);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.network-status-banner button {
+  background: rgba(252, 165, 165, 0.15);
+  border: 1px solid rgba(252, 165, 165, 0.4);
+  color: #fca5a5;
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.network-status-banner button:hover {
+  background: rgba(252, 165, 165, 0.25);
+}
+
+.network-status-banner button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .header-tabs {
   display: flex;
   gap: 8px;

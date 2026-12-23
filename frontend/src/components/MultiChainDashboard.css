@@ -234,6 +234,14 @@
 .status-dot.pending {
   background-color: #f59e0b;
   box-shadow: 0 0 8px #f59e0b;
+.status-dot.unknown {
+  background-color: #94a3b8;
+}
+
+.network-metrics-note {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  margin: 12px 0 0;
 }
 
 .status-text {

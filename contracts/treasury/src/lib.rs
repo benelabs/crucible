@@ -47,24 +47,8 @@ pub enum ContractError {
     DuplicateAdmin = 7,
     /// Reentrancy guard triggered - reentrant call forbidden.
     ReentrancyGuardLocked = 8,
-    /// Withdrawal would exceed the daily spending limit for the current period.
-    SpendingLimitExceeded = 9,
-    NotGuardian = 10,
-    UnknownPendingOp = 11,
-    WithdrawalCancelled = 12,
-    TimelockNotElapsed = 13,
-    /// A balance, fee or repayment amount would overflow `i128`.
-    Overflow = 14,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PendingWithdrawal {
-    pub to: Address,
-    pub token: Address,
-    pub amount: i128,
-    pub execute_after: u64,
-    pub cancelled: bool,
+    /// A signer address was listed more than once in a withdrawal.
+    DuplicateSigner = 9,
 }
 
 /// Default: transfers ≥ this amount must be queued (stroops / token base units).
@@ -310,8 +294,15 @@ impl Treasury {
         Self::lock_guard(&env);
 
         // Require authorization from every signer before checking quorum.
+        // This prevents passing arbitrary admin addresses without real signatures.
+        let mut seen_signers = Vec::new(&env);
         for s in signers.iter() {
             s.require_auth();
+            if seen_signers.iter().any(|seen| seen == s) {
+                Self::unlock_guard(&env);
+                panic_with_error!(&env, ContractError::DuplicateSigner);
+            }
+            seen_signers.push_back(s);
         }
 
         let quorum: u32 = env.storage().instance().get(&DataKey::Quorum).unwrap();
@@ -340,132 +331,10 @@ impl Treasury {
             Self::unlock_guard(&env);
             panic_with_error!(&env, ContractError::InsufficientBalance);
         }
+        token::Client::new(&env, &token).transfer(&treasury_addr, &to, &amount);
 
-        let threshold: i128 = env
-            .storage()
-            .instance()
-            .get(&DataKey::TimelockThreshold)
-            .unwrap_or(DEFAULT_TIMELOCK_THRESHOLD);
-
-        // Reserve / debit accounting up front for both paths.
-        let new_balance = current
-            .checked_sub(amount)
-            .unwrap_or_else(|| panic_with_error!(&env, ContractError::Overflow));
-        balances.set(key, new_balance);
-        env.storage().instance().set(&DataKey::Balances, &balances);
-
-        if amount < threshold {
-            env.events()
-                .publish((symbol_short!("withdraw"),), (to, token, amount));
-            Self::unlock_guard(&env);
-            return 0;
-        }
-
-        // Large transfer: queue with proportional timelock.
-        let delay = Self::timelock_delay(&env, amount);
-        let execute_after = (env.ledger().sequence() as u64).saturating_add(delay);
-        let mut next_id: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::NextOpId)
-            .unwrap_or(0);
-        let op_id = next_id;
-        next_id = next_id.saturating_add(1);
-        env.storage().instance().set(&DataKey::NextOpId, &next_id);
-
-        let pending_op = PendingWithdrawal {
-            to: to.clone(),
-            token: token.clone(),
-            amount,
-            execute_after,
-            cancelled: false,
-        };
-        let mut pending: Map<u64, PendingWithdrawal> = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingOps)
-            .unwrap_or(Map::new(&env));
-        pending.set(op_id, pending_op);
-        env.storage().instance().set(&DataKey::PendingOps, &pending);
-
-        env.events().publish(
-            (symbol_short!("queued"), op_id),
-            (to, token, amount, execute_after),
-        );
-
-        Self::unlock_guard(&env);
-        op_id
-    }
-
-    /// Execute a queued withdrawal after its timelock has elapsed.
-    pub fn execute_withdrawal(env: Env, op_id: u64) {
-        Self::lock_guard(&env);
-        let mut pending: Map<u64, PendingWithdrawal> = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingOps)
-            .unwrap_or(Map::new(&env));
-        let Some(op) = pending.get(op_id) else {
-            Self::unlock_guard(&env);
-            panic_with_error!(&env, ContractError::UnknownPendingOp);
-        };
-        if op.cancelled {
-            Self::unlock_guard(&env);
-            panic_with_error!(&env, ContractError::WithdrawalCancelled);
-        }
-        if (env.ledger().sequence() as u64) < op.execute_after {
-            Self::unlock_guard(&env);
-            panic_with_error!(&env, ContractError::TimelockNotElapsed);
-        }
-
-        pending.remove(op_id);
-        env.storage().instance().set(&DataKey::PendingOps, &pending);
-
-        // Funds were reserved at queue time; emit the settle event.
-        env.events().publish(
-            (symbol_short!("withdraw"),),
-            (op.to.clone(), op.token.clone(), op.amount),
-        );
-        env.events()
-            .publish((symbol_short!("exec_wd"), op_id), op.amount);
-
-        Self::unlock_guard(&env);
-    }
-
-    /// Cancel a queued withdrawal during the timelock window.
-    /// Callable by any guardian or admin; restores reserved balance.
-    pub fn cancel_withdrawal(env: Env, op_id: u64, caller: Address) {
-        caller.require_auth();
-        if !Self::is_admin(&env, &caller) && !Self::is_guardian(&env, &caller) {
-            panic_with_error!(&env, ContractError::NotGuardian);
-        }
-
-        Self::lock_guard(&env);
-        let mut pending: Map<u64, PendingWithdrawal> = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingOps)
-            .unwrap_or(Map::new(&env));
-        let Some(mut op) = pending.get(op_id) else {
-            Self::unlock_guard(&env);
-            panic_with_error!(&env, ContractError::UnknownPendingOp);
-        };
-        if op.cancelled {
-            Self::unlock_guard(&env);
-            panic_with_error!(&env, ContractError::WithdrawalCancelled);
-        }
-
-        op.cancelled = true;
-        pending.set(op_id, op.clone());
-        env.storage().instance().set(&DataKey::PendingOps, &pending);
-
-        // Restore reserved funds.
-        let treasury_addr = env.current_contract_address();
-        let mut balances: Map<(Address, Address), i128> =
-            env.storage().instance().get(&DataKey::Balances).unwrap();
-        let key = (treasury_addr, op.token.clone());
-        let current = balances.get(key.clone()).unwrap_or(0);
-        balances.set(key, Self::add_or_overflow(&env, current, op.amount));
+        let new_balance = current - amount;
+        balances.set(key.clone(), new_balance);
         env.storage().instance().set(&DataKey::Balances, &balances);
 
         env.events()

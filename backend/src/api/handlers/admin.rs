@@ -8,7 +8,6 @@ use axum::{extract::State, response::IntoResponse, Json};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub const SESSION_REVOCATION_CHANNEL: &str = "session:revocations";
@@ -47,8 +46,12 @@ async fn delete_matching_redis_keys(
     }
 }
 
-// Global static for maintenance mode (mock implementation)
-pub static MAINTENANCE_MODE: AtomicBool = AtomicBool::new(false);
+/// Redis key holding the distributed maintenance-mode flag (#1444). The
+/// previous process-local `AtomicBool` here was a mock: it was never shared
+/// across replicas and no middleware ever enforced it. Enforcement now
+/// lives in `crate::api::middleware::maintenance`, which reads the same
+/// Redis key.
+pub use crate::api::middleware::maintenance::MAINTENANCE_MODE_KEY;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -345,7 +348,13 @@ pub async fn get_system_stats(
         false
     };
 
-    let redis_connected = state.redis.get_multiplexed_async_connection().await.is_ok();
+    let mut redis_conn = state.redis.get_multiplexed_async_connection().await.ok();
+    let redis_connected = redis_conn.is_some();
+
+    let maintenance_mode = match redis_conn.as_mut() {
+        Some(conn) => conn.exists(MAINTENANCE_MODE_KEY).await.unwrap_or(false),
+        None => false,
+    };
 
     let total_calls = if let Some(ref pool) = state.db {
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM contract_call_logs")
@@ -363,15 +372,21 @@ pub async fn get_system_stats(
         redis_connected,
         total_contract_calls: total_calls,
         system_uptime_secs: metrics.uptime,
-        maintenance_mode: MAINTENANCE_MODE.load(Ordering::Relaxed),
+        maintenance_mode,
     })))
 }
 
 /// POST /api/v1/admin/maintenance
 pub async fn set_maintenance_mode(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<MaintenanceRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    MAINTENANCE_MODE.store(payload.enabled, Ordering::Relaxed);
+    let mut conn = state.redis.get_multiplexed_async_connection().await?;
+    if payload.enabled {
+        let _: () = conn.set(MAINTENANCE_MODE_KEY, "1").await?;
+    } else {
+        let _: () = conn.del(MAINTENANCE_MODE_KEY).await?;
+    }
     Ok(Json(ApiResponse::new(serde_json::json!({
         "success": true,
         "maintenanceMode": payload.enabled

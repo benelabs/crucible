@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useWebSocketEventStream } from './useWebSocketEventStream';
 
 class MockWebSocket {
+  static instances: MockWebSocket[] = [];
+
   url: string;
   readyState = WebSocket.CONNECTING;
   onopen: (() => void) | null = null;
@@ -10,9 +12,11 @@ class MockWebSocket {
   onerror: (() => void) | null = null;
   onclose: (() => void) | null = null;
   sentMessages: string[] = [];
+  closed = false;
 
   constructor(url: string) {
     this.url = url;
+    MockWebSocket.instances.push(this);
     setTimeout(() => {
       this.readyState = WebSocket.OPEN;
       if (this.onopen) this.onopen();
@@ -24,6 +28,7 @@ class MockWebSocket {
   }
 
   close() {
+    this.closed = true;
     this.readyState = WebSocket.CLOSED;
     if (this.onclose) this.onclose();
   }
@@ -33,6 +38,7 @@ describe('useWebSocketEventStream', () => {
   const originalWebSocket = global.WebSocket;
 
   beforeEach(() => {
+    MockWebSocket.instances = [];
     vi.stubGlobal('WebSocket', MockWebSocket);
   });
 
@@ -87,5 +93,40 @@ describe('useWebSocketEventStream', () => {
       result.current.clearEvents();
     });
     expect(result.current.events).toEqual([]);
+  });
+
+  it('does not tear down and reopen the socket when subscriptions change', async () => {
+    const { result } = renderHook(() =>
+      useWebSocketEventStream({ autoReconnect: false })
+    );
+
+    await vi.waitFor(() => {
+      expect(result.current.connectionStatus).toBe('connected');
+    });
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const liveSocket = MockWebSocket.instances[0];
+
+    act(() => {
+      result.current.subscribe('CONTRACT_ABC');
+    });
+    act(() => {
+      result.current.subscribe('CONTRACT_DEF');
+    });
+    act(() => {
+      result.current.unsubscribe('CONTRACT_ABC');
+    });
+
+    // The same underlying WebSocket must stay open across subscription
+    // changes instead of the connect/mount-effect cycle closing and
+    // reopening it on every subscribe/unsubscribe call.
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(liveSocket.closed).toBe(false);
+    expect(liveSocket.sentMessages).toContain(
+      JSON.stringify({ action: 'subscribe', contractId: 'CONTRACT_ABC' })
+    );
+    expect(liveSocket.sentMessages).toContain(
+      JSON.stringify({ action: 'unsubscribe', contractId: 'CONTRACT_ABC' })
+    );
   });
 });

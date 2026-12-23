@@ -1,3 +1,21 @@
+## [1.45.0](https://github.com/benelabs/crucible/compare/v1.44.2...v1.45.0) (2026-12-23)
+
+### Features
+
+* **frontend:** explorer fallback, e2e, CI and panel states ([#1584](https://github.com/benelabs/crucible/issues/1584)) ([7b5ba4c](https://github.com/benelabs/crucible/commit/7b5ba4cbe35974342a32ef002c0f0cdbb4ce1349))
+
+## [1.44.2](https://github.com/benelabs/crucible/compare/v1.44.1...v1.44.2) (2026-12-23)
+
+### Bug Fixes
+
+* **frontend:** break connect/subscription dependency cycle in useWebSocketEventStream ([#1596](https://github.com/benelabs/crucible/issues/1596)) ([67e225c](https://github.com/benelabs/crucible/commit/67e225c7e66991c8eef20645ea13c6271c599744))
+
+## [1.44.1](https://github.com/benelabs/crucible/compare/v1.44.0...v1.44.1) (2026-12-22)
+
+### Bug Fixes
+
+* **frontend:** replace random gas estimates with deterministic API data ([#1597](https://github.com/benelabs/crucible/issues/1597)) ([774df7a](https://github.com/benelabs/crucible/commit/774df7a096986fefd893f2881ed03c622871159d))
+
 ## [1.44.0](https://github.com/benelabs/crucible/compare/v1.43.0...v1.44.0) (2026-12-19)
 
 ### Features

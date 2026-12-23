@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Globe, Plus, Trash2, CheckCircle2, AlertTriangle, Cpu, Link2, Key, Activity } from 'lucide-react';
+import { useDemoMode } from '../hooks/useDemoMode';
 import './MultiChainDashboard.css';
 import {
   DEFAULT_NETWORKS,
@@ -67,6 +68,70 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(initialNetworkConfig.storageError);
   
+interface Network {
+  id: string;
+  name: string;
+  rpcUrl: string;
+  passphrase: string;
+  status: 'online' | 'offline' | 'unknown';
+  pingMs: number | null;
+  latestLedger: number | null;
+  activeContractsCount: number | null;
+  isCustom?: boolean;
+}
+
+const NETWORK_IDENTITY: Array<Pick<Network, 'id' | 'name' | 'rpcUrl' | 'passphrase'>> = [
+  {
+    id: 'mainnet',
+    name: 'Soroban Mainnet',
+    rpcUrl: 'https://soroban-mainnet.stellar.org:443',
+    passphrase: 'Public Global Stellar Network ; October 2015',
+  },
+  {
+    id: 'testnet',
+    name: 'Soroban Testnet',
+    rpcUrl: 'https://soroban-testnet.stellar.org',
+    passphrase: 'Test SDF Network ; September 2015',
+  },
+  {
+    id: 'futurenet',
+    name: 'Soroban Futurenet',
+    rpcUrl: 'https://rpc-futurenet.stellar.org',
+    passphrase: 'Test SDF Future Network ; October 2022',
+  },
+  {
+    id: 'sandbox',
+    name: 'Local Sandbox',
+    rpcUrl: 'http://localhost:8000',
+    passphrase: 'Standalone Network ; Standalone',
+  },
+];
+
+// Simulated health metrics, used only in demo mode. No network pinging
+// actually happens anywhere in this component (see issue #1429) — outside
+// demo mode these fields are reported as unknown rather than faked.
+const DEMO_METRICS: Record<string, Pick<Network, 'status' | 'pingMs' | 'latestLedger' | 'activeContractsCount'>> = {
+  mainnet: { status: 'online', pingMs: 82, latestLedger: 1045231, activeContractsCount: 1420 },
+  testnet: { status: 'online', pingMs: 34, latestLedger: 452934, activeContractsCount: 328 },
+  futurenet: { status: 'online', pingMs: 56, latestLedger: 98124, activeContractsCount: 94 },
+  sandbox: { status: 'online', pingMs: 2, latestLedger: 4239, activeContractsCount: 15 },
+};
+
+function buildDefaultNetworks(demoMode: boolean): Network[] {
+  return NETWORK_IDENTITY.map(identity => ({
+    ...identity,
+    ...(demoMode
+      ? DEMO_METRICS[identity.id]
+      : { status: 'unknown' as const, pingMs: null, latestLedger: null, activeContractsCount: null }),
+  }));
+}
+
+export const MultiChainDashboard: React.FC = () => {
+  const demoMode = useDemoMode();
+  const [networks, setNetworks] = useState<Network[]>(() => buildDefaultNetworks(demoMode));
+  const [selectedNetwork, setSelectedNetwork] = useState<string>('testnet');
+  const [showAddForm, setShowAddForm] = useState<boolean>(false);
+
   // Form fields
   const [newName, setNewName] = useState<string>('');
   const [newRpc, setNewRpc] = useState<string>('');
@@ -109,6 +174,19 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
       timers.clear();
     };
   }, [networks, fetchImpl, healthTimeoutMs, healthPollIntervalMs]);
+    const defaults = buildDefaultNetworks(demoMode);
+    const saved = localStorage.getItem('crucible_custom_networks');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as Network[];
+        setNetworks([...defaults, ...parsed]);
+        return;
+      } catch (e) {
+        console.error('Failed to parse custom networks', e);
+      }
+    }
+    setNetworks(defaults);
+  }, [demoMode]);
 
   const handleAddNetwork = (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,9 +204,21 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
     const newNet: NetworkConfig = {
       id: `custom-${Date.now()}`,
       ...input,
+    // No real RPC ping/ledger lookup happens here — only fabricate these
+    // numbers in demo mode, otherwise report them honestly as unknown.
+    const newNet: Network = {
+      id: `custom-${Date.now()}`,
+      name: newName,
+      rpcUrl: newRpc,
+      passphrase: newPassphrase,
+      status: demoMode ? 'online' : 'unknown',
+      pingMs: demoMode ? Math.floor(Math.random() * 40) + 5 : null,
+      latestLedger: demoMode ? Math.floor(Math.random() * 5000) + 100 : null,
+      activeContractsCount: demoMode ? 0 : null,
       isCustom: true,
     };
 
+    const defaults = buildDefaultNetworks(demoMode);
     const updated = [...networks.filter(n => n.isCustom), newNet];
     const saveError = persistNetworks(updated, isProduction);
     if (saveError) {
@@ -139,8 +229,10 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
     setStorageError(null);
     setFormError(null);
     setNetworks([...DEFAULT_NETWORKS, ...updated]);
+    localStorage.setItem('crucible_custom_networks', JSON.stringify(updated));
+    setNetworks([...defaults, ...updated]);
     setSelectedNetwork(newNet.id);
-    
+
     // Reset form
     setNewName('');
     setNewRpc('');
@@ -159,6 +251,8 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
 
     setStorageError(null);
     setNetworks([...DEFAULT_NETWORKS, ...customOnly]);
+    localStorage.setItem('crucible_custom_networks', JSON.stringify(customOnly));
+    setNetworks([...buildDefaultNetworks(demoMode), ...customOnly]);
     if (selectedNetwork === id) {
       setSelectedNetwork('testnet');
     }
@@ -298,6 +392,7 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
               <div className="meta-info">
                 <span className="meta-label">Node Ping</span>
                 <span className="meta-value">{selectedHealth.pingMs === null ? '—' : `${selectedHealth.pingMs} ms`}</span>
+                <span className="meta-value">{selectedNetObj.pingMs !== null ? `${selectedNetObj.pingMs} ms` : 'Unknown'}</span>
               </div>
             </div>
 
@@ -306,6 +401,7 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
               <div className="meta-info">
                 <span className="meta-label">Latest Ledger</span>
                 <span className="meta-value">{selectedHealth.latestLedger === null ? '—' : `#${selectedHealth.latestLedger.toLocaleString()}`}</span>
+                <span className="meta-value">{selectedNetObj.latestLedger !== null ? `#${selectedNetObj.latestLedger.toLocaleString()}` : 'Unknown'}</span>
               </div>
             </div>
 
@@ -314,9 +410,16 @@ export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
               <div className="meta-info">
                 <span className="meta-label">Active Contracts</span>
                 <span className="meta-value" title="The Soroban RPC API does not provide a network-wide contract count">N/A</span>
+                <span className="meta-value">{selectedNetObj.activeContractsCount ?? 'Unknown'}</span>
               </div>
             </div>
           </div>
+
+          {!demoMode && (
+            <p className="network-metrics-note" data-testid="network-metrics-note">
+              No live RPC health checks are wired up yet — enable demo mode to preview with simulated metrics.
+            </p>
+          )}
 
           <div className="config-block">
             <h4>Node Endpoint Config</h4>

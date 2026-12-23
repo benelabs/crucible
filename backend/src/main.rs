@@ -23,7 +23,10 @@ use backend::api::handlers::ws::ws_dashboard_handler;
 use utoipa::OpenApi;
 
 use backend::{
-    api::handlers::{dashboard, profiling},
+    api::handlers::{
+        auth::{jwt::JwtKeyManager, revocation::TokenBlocklistService, AuthState},
+        dashboard, profiling,
+    },
     app_state::{build_application_states, SharedServices},
     config::{reload::ConfigManager, AppConfig, Environment},
     jobs::{monitor_transaction, TransactionMonitorJob},
@@ -189,6 +192,18 @@ async fn run() -> anyhow::Result<()> {
 
     let states = build_application_states(db_pool.clone(), redis_client.clone(), &shared_services);
 
+    // Load (or seed) persisted JWT signing keys from Postgres so a restart
+    // or another replica converges on the same signing key instead of each
+    // minting its own in-process key and invalidating every issued token
+    // (#1443). This is the highest-risk piece of this change to get right
+    // without a live multi-replica test here — verify with a real restart
+    // and a real second replica before trusting it in production.
+    let key_manager = Arc::new(JwtKeyManager::load_or_init(db_pool.clone()).await?);
+    let auth_state = AuthState {
+        key_manager,
+        blocklist: Arc::new(TokenBlocklistService::new(Arc::new(redis_client.clone()))),
+    };
+
     let drain_tracker = Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
 
     let app = build_router(
@@ -198,6 +213,7 @@ async fn run() -> anyhow::Result<()> {
         redis_client.clone(),
         sandbox_service,
         &config,
+        auth_state,
     )
     .layer(axum::middleware::from_fn_with_state(
         drain_tracker.clone(),

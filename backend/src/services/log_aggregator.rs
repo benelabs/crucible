@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -148,15 +148,44 @@ impl LogAggregator {
     pub async fn run_worker(mut receiver: mpsc::Receiver<LogEntry>) {
         info!("Starting log aggregator worker");
         while let Some(entry) = receiver.recv().await {
-            info!(
-                target: "log_aggregator",
-                timestamp = %entry.timestamp,
-                level = %entry.level,
-                service = %entry.service,
-                message = %entry.message,
-                "Persisted log entry"
-            );
+            Self::persist_entry(entry);
         }
+    }
+
+    pub async fn run_worker_with_shutdown(
+        mut receiver: mpsc::Receiver<LogEntry>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        info!("Starting log aggregator worker");
+        loop {
+            tokio::select! {
+                biased;
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        receiver.close();
+                        while let Some(entry) = receiver.recv().await {
+                            Self::persist_entry(entry);
+                        }
+                        return;
+                    }
+                }
+                entry = receiver.recv() => match entry {
+                    Some(entry) => Self::persist_entry(entry),
+                    None => return,
+                }
+            }
+        }
+    }
+
+    fn persist_entry(entry: LogEntry) {
+        info!(
+            target: "log_aggregator",
+            timestamp = %entry.timestamp,
+            level = %entry.level,
+            service = %entry.service,
+            message = %entry.message,
+            "Persisted log entry"
+        );
     }
 }
 

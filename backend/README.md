@@ -16,13 +16,18 @@ README describe implemented code, not measured production behaviour.
 
 ## Quick start
 
-Prerequisites: Rust 1.91+, Docker with Compose, and `sqlx-cli` for migrations.
+Prerequisites: Rust 1.91+ and Docker with Compose.
 
 ```bash
 docker compose -f docker-compose.yml up -d
-sqlx migrate run --source migrations
-cargo run -p backend
 ```
+
+Compose starts PostgreSQL, bootstraps the restricted `crucible_app` role, applies
+SQLx migrations with the privileged migration connection, then starts the API.
+For local development outside Compose, run `cargo run --bin migrate` with
+`MIGRATION_DATABASE_URL` set to a schema-owner connection, then run
+`cargo run --bin backend` with `DATABASE_URL` set to the DML-only application
+connection.
 
 Health checks:
 
@@ -45,6 +50,8 @@ development; no secrets are committed.
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | required |
+| `MIGRATION_DATABASE_URL` | Privileged PostgreSQL connection used only by the migration runner | required for migrations |
+| `APP_DB_PASSWORD` | Password for the DML-only `crucible_app` role in Compose | `crucible_app_secret` |
 | `TEST_DATABASE_URL` | Database used by integration tests | `DATABASE_URL` |
 | `REDIS_URL` | Redis connection string | required |
 | `TEST_REDIS_URL` | Redis database used by integration tests | `REDIS_URL/1` |
@@ -180,7 +187,8 @@ analytics endpoints.
 
 ## Testing
 
-Start PostgreSQL and Redis, apply migrations, then run:
+Start PostgreSQL and Redis, apply migrations with the migration-owner connection,
+then run:
 
 ```bash
 cargo fmt -p backend -- --check
@@ -190,10 +198,10 @@ cargo check -p backend --all-targets
 cargo test -p backend --all-features
 ```
 
-Integration tests use `TEST_DATABASE_URL` and `TEST_REDIS_URL` and create the
-tables they need. They previously used `#[ignore]`; those attributes were
-removed so the standard test command exercises Redis and PostgreSQL paths.
-Build-metric tests share one table and serialize through a process-local lock.
+Integration tests use `TEST_DATABASE_URL` and `TEST_REDIS_URL`; the database
+must have all SQLx migrations applied before tests run. Tests do not create or
+drop application tables. Build-metric tests share one table and serialize
+through a process-local lock.
 The CI workflow regression tests live in `tests/ci_workflow_tests.rs`.
 
 ## Production deployment
@@ -201,7 +209,8 @@ The CI workflow regression tests live in `tests/ci_workflow_tests.rs`.
 Before deploying, complete and attach evidence for each item:
 
 1. Link a passing [backend CI run](https://github.com/benelabs/crucible/actions/workflows/backend-ci.yml).
-2. Apply all migrations to the target database.
+2. Apply all migrations using a privileged migration connection; configure the
+   API with a separate DML-only database role.
 3. Configure Redis, `JWT_SECRET`, CORS origins, and OTLP export.
 4. Run the full test suite and establish benchmark baselines.
 5. Configure monitoring, alerting, and log aggregation.

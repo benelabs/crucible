@@ -14,10 +14,14 @@ describe('WalletConnector', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    // The simulated connect flow below is gated behind demo mode (issue
+    // #1429) — these tests exercise that simulated flow directly, so opt in.
+    vi.stubEnv('VITE_DEMO_MODE', 'true');
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
   // ── Initial render ────────────────────────────────────────────────────────
@@ -289,5 +293,18 @@ describe('WalletConnector', () => {
       expect(link).toHaveAttribute('target', '_blank');
       expect(link).toHaveAttribute('rel', 'noreferrer');
     });
+  });
+
+  // ── Demo mode gating (issue #1429) ───────────────────────────────────────
+
+  it('shows an honest error instead of a fake connection when demo mode is off', () => {
+    vi.stubEnv('VITE_DEMO_MODE', 'false');
+    render(<WalletConnector />);
+
+    fireEvent.click(screen.getByTestId('connect-freighter'));
+
+    expect(screen.queryByTestId('connecting-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('connected-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('error-banner')).toHaveTextContent(/not yet connected to a real signer/i);
   });
 });

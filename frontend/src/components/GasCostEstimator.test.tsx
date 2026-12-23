@@ -16,6 +16,16 @@ vi.mock('recharts', async () => {
 });
 
 describe('GasCostEstimator', () => {
+  beforeEach(() => {
+    // The randomized cost estimate below is gated behind demo mode (issue
+    // #1429) — these tests exercise that simulated behavior directly.
+    vi.stubEnv('VITE_DEMO_MODE', 'true');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('renders correctly', () => {
     render(<GasCostEstimator />);
     
@@ -76,5 +86,13 @@ describe('GasCostEstimator', () => {
     // Initial cost with complexity 1 (1500 * (1 + random(0 to 0.1))) => 1500 to 1650
     expect(estimatedValue).toBeGreaterThanOrEqual(1500);
     expect(estimatedValue).toBeLessThanOrEqual(1650);
+  });
+
+  it('shows an honest empty state instead of a fabricated cost when demo mode is off', () => {
+    vi.stubEnv('VITE_DEMO_MODE', 'false');
+    render(<GasCostEstimator />);
+
+    expect(screen.queryByTestId('estimated-cost')).not.toBeInTheDocument();
+    expect(screen.getByTestId('estimated-cost-unavailable')).toBeInTheDocument();
   });
 });

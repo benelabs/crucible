@@ -61,6 +61,12 @@ export interface SimulationResult {
   traceLogs: string[];
 }
 
+export interface OptimisticUpdate {
+  status: 'pending' | 'committed' | 'rolled-back';
+  functionName: string;
+  writeKeys: string[];
+}
+
 // Preset Mock Accounts
 export const MOCK_ACCOUNTS: AccountOption[] = [
   { name: 'alice', address: 'GBA2K...ALICE...4XW2', description: 'Alice (User account)' },
@@ -267,6 +273,7 @@ export const useTransactionSimulator = () => {
   // Simulator operation state
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simulationResult, setSimulationResult] = useState<SimulationResult | null>(null);
+  const [optimisticUpdate, setOptimisticUpdate] = useState<OptimisticUpdate | null>(null);
 
   const selectedContract = useMemo(() => {
     return CONTRACT_TEMPLATES.find((c) => c.id === selectedContractId)!;
@@ -345,6 +352,20 @@ export const useTransactionSimulator = () => {
 
   // Run transaction simulator
   const runSimulation = () => {
+    const optimisticKeys = [`Instance/${selectedContract.contractId.slice(0, 12)}`];
+    if (selectedFunction.name === 'transfer') {
+      optimisticKeys.push(`Balance/${args.from}`, `Balance/${args.to}`);
+    } else if (selectedFunction.name === 'mint' || selectedFunction.name === 'burn') {
+      optimisticKeys.push(`Balance/${args.to || args.from}`);
+    } else if (selectedFunction.name === 'approve') {
+      optimisticKeys.push(`Allowance/${args.from}/${args.spender}`);
+    }
+
+    setOptimisticUpdate({
+      status: 'pending',
+      functionName: selectedFunction.name,
+      writeKeys: optimisticKeys,
+    });
     setIsSimulating(true);
     setSimulationResult(null);
 
@@ -696,6 +717,10 @@ export const useTransactionSimulator = () => {
         traceLogs: trace,
       });
 
+      setOptimisticUpdate((current) => current
+        ? { ...current, status: success ? 'committed' : 'rolled-back' }
+        : null);
+
       setIsSimulating(false);
     }, 900); // 900ms simulated execution time for visual delight
   };
@@ -710,6 +735,7 @@ export const useTransactionSimulator = () => {
     envConfig,
     isSimulating,
     simulationResult,
+    optimisticUpdate,
     handleSelectContract,
     handleSelectFunction,
     handleArgChange,

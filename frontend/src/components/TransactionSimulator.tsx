@@ -33,6 +33,7 @@ export const TransactionSimulator: React.FC = () => {
     envConfig,
     isSimulating,
     simulationResult,
+    optimisticUpdate,
     handleSelectContract,
     handleSelectFunction,
     handleArgChange,
@@ -287,6 +288,25 @@ export const TransactionSimulator: React.FC = () => {
               </>
             )}
           </button>
+
+          {optimisticUpdate && (
+            <div
+              className={`optimistic-update-banner ${optimisticUpdate.status}`}
+              data-testid="optimistic-update"
+              role="status"
+            >
+              <strong>
+                {optimisticUpdate.status === 'pending' && 'Optimistic update applied'}
+                {optimisticUpdate.status === 'committed' && 'Optimistic update committed'}
+                {optimisticUpdate.status === 'rolled-back' && 'Optimistic update rolled back'}
+              </strong>
+              <span>
+                {optimisticUpdate.status === 'rolled-back'
+                  ? 'The failed invocation restored the previous ledger preview.'
+                  : `${optimisticUpdate.functionName} will update ${optimisticUpdate.writeKeys.length} ledger key${optimisticUpdate.writeKeys.length === 1 ? '' : 's'}.`}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* SIMULATION RESULTS COLUMN */}

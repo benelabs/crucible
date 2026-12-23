@@ -1,73 +1,64 @@
-# React + TypeScript + Vite
+# Crucible Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + TypeScript + Vite frontend for Crucible's smart-contract playground (compiler/analyzer output, contract ABI explorer, transaction simulator, live event feed).
 
-Currently, two official plugins are available:
+## Prerequisites
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Node.js 20** (matches the version CI uses in `.github/workflows/lighthouse.yml`)
+- **npm** — this project's sole supported package manager. Use `npm`, not `yarn`/`pnpm`/`bun`, so your installs match CI and `package-lock.json`.
 
-## React Compiler
+## Install
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+cd frontend
+npm ci
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Environment variables
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+All frontend env vars use Vite's `VITE_` prefix (see `vite.config.ts`/`import.meta.env`). The complete list actually referenced in source today:
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `VITE_CONTRACT_DOCS_ENDPOINT` | No (has a built-in default) | Base URL `ContractDocumentationViewer` fetches contract documentation from. Only needs to be set if you want to point the docs viewer at something other than the default endpoint. |
+
+Copy `.env.example` (if present) to `.env.local`, or export the variable in your shell, before running `npm run dev` / `npm run build`.
+
+## Running the backend locally
+
+This frontend talks to the real Crucible backend (Rust/Axum) for compilation, simulation, and event data — **there is currently no mock API server or fixture-based mock in this repository** (no MSW, no mirage, no local fixture server). To develop against real data, start the backend and its dependencies from the repo root:
+
+```sh
+docker compose up -d
+```
+
+This brings up the backend API (port 8080), PostgreSQL, and Redis. See `backend/README.md`/`docker-compose.yml` for backend-specific setup (migrations, `.env` configuration, etc.). Then run the frontend dev server as usual (`npm run dev`) — it will hit the real backend.
+
+## Unit tests
+
+```sh
+npm test
+```
+
+Runs the Vitest suite (`vitest run`).
+
+## End-to-end tests
+
+End-to-end tests use Playwright (`frontend/e2e/`, configured in `playwright.config.ts`):
+
+```sh
+npm run test:e2e          # headless
+npm run test:e2e:headed   # headed browser
+npm run test:e2e:ui       # Playwright's interactive UI mode
+```
+
+The Playwright config starts its own dev server against `http://localhost:5173`; no separate `npm run dev` step is needed first.
+
+## Other scripts
+
+```sh
+npm run dev      # Vite dev server
+npm run build    # tsc -b && vite build
+npm run lint      # eslint .
+npm run preview  # preview a production build locally
 ```

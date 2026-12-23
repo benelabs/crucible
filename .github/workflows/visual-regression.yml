@@ -1,0 +1,60 @@
+name: Visual Regression
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/visual-regression.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/visual-regression.yml'
+
+jobs:
+  visual-regression:
+    name: Playwright visual regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Check for committed baseline snapshots
+        id: baselines
+        working-directory: frontend
+        run: |
+          if [ -d "e2e/visual-regression.spec.ts-snapshots" ] && [ -n "$(ls -A e2e/visual-regression.spec.ts-snapshots 2>/dev/null)" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No visual-regression baseline images are committed yet. Skipping comparison — see frontend/e2e/README.md to generate them."
+          fi
+
+      - name: Install dependencies
+        if: steps.baselines.outputs.present == 'true'
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright browsers
+        if: steps.baselines.outputs.present == 'true'
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run visual regression tests
+        if: steps.baselines.outputs.present == 'true'
+        working-directory: frontend
+        run: npx playwright test visual-regression --project=chromium
+
+      - name: Upload Playwright report
+        if: steps.baselines.outputs.present == 'true' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-visual-report
+          path: frontend/playwright-report/
+          retention-days: 14

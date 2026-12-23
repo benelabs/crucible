@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { vi, beforeEach, afterEach } from 'vitest';
 import { TransactionSimulator } from './TransactionSimulator';
 
 describe('TransactionSimulator', () => {
@@ -103,6 +104,7 @@ describe('TransactionSimulator', () => {
     expect(runBtn).toHaveTextContent('Simulating Invocation...');
     expect(runBtn).toBeDisabled();
     expect(screen.getByTestId('simulating-results')).toBeInTheDocument();
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update applied');
 
     // Wait for mock VM execution (approx 900ms)
     await waitFor(() => {
@@ -114,6 +116,7 @@ describe('TransactionSimulator', () => {
     const badge = screen.getByTestId('sim-status-badge');
     expect(badge).toHaveTextContent('Success');
     expect(badge).toHaveClass('success');
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update committed');
 
     // Verify numerical metrics
     expect(screen.getByTestId('metric-ram')).toHaveTextContent(/KB/);
@@ -164,6 +167,7 @@ describe('TransactionSimulator', () => {
     // Console logs must document failure
     const consoleBox = screen.getByTestId('vm-console');
     expect(consoleBox.textContent).toContain('Auth verification failed! Missing valid signature for account: [alice]');
+    expect(screen.getByTestId('optimistic-update')).toHaveTextContent('Optimistic update rolled back');
   });
 
   it('triggers specific business logic errors such as self-transfer', async () => {
@@ -184,5 +188,124 @@ describe('TransactionSimulator', () => {
     // Should fail with self-transfer error
     expect(screen.getByTestId('sim-status-badge')).toHaveTextContent('Reverted');
     expect(screen.getByTestId('error-banner')).toHaveTextContent('ContractError::SelfTransfer');
+  });
+
+  describe('real sandbox execution', () => {
+    beforeEach(() => {
+      vi.stubGlobal('fetch', vi.fn());
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('shows a mock-mode badge on the preset template panel', () => {
+      render(<TransactionSimulator />);
+      expect(screen.getByTestId('mock-mode-badge')).toHaveTextContent('MOCK MODE');
+    });
+
+    it('calls the real sandbox endpoint and renders the real response shape', async () => {
+      const mockResponse = {
+        status: 'success',
+        data: {
+          execution_id: 'exec-123',
+          status: 'succeeded',
+          contract_id: 'C123',
+          function: 'increment',
+          wasm_sha256: 'deadbeef',
+          result_xdr_base64: 'AAAAAw==',
+          diagnostics: ['[info] loaded module'],
+          cpu_instructions: 123456,
+          memory_bytes: 2048,
+          elapsed_ms: 7,
+        },
+      };
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => mockResponse,
+      });
+
+      render(<TransactionSimulator />);
+
+      fireEvent.change(screen.getByTestId('real-wasm-input'), { target: { value: 'AGFzbQ==' } });
+      fireEvent.change(screen.getByTestId('real-function-input'), { target: { value: 'increment' } });
+
+      fireEvent.click(screen.getByTestId('run-real-sim-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('real-sim-result')).toBeInTheDocument();
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'http://localhost:3000/api/v1/sandbox/execute',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            wasm_base64: 'AGFzbQ==',
+            function: 'increment',
+            args_xdr_base64: [],
+          }),
+        }),
+      );
+
+      expect(screen.getByTestId('real-sim-result')).toHaveTextContent('succeeded');
+      expect(screen.getByTestId('real-sim-result')).toHaveTextContent('exec-123');
+      expect(screen.getByTestId('real-sim-diagnostics')).toHaveTextContent('[info] loaded module');
+    });
+
+    it('renders the real backend error shape when execution is rejected', async () => {
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          code: 'validation_error',
+          message: 'function name cannot be empty',
+          timestamp: '2026-01-01T00:00:00Z',
+        }),
+      });
+
+      render(<TransactionSimulator />);
+
+      fireEvent.change(screen.getByTestId('real-wasm-input'), { target: { value: 'AGFzbQ==' } });
+      fireEvent.change(screen.getByTestId('real-function-input'), { target: { value: 'x' } });
+      fireEvent.click(screen.getByTestId('run-real-sim-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('real-sim-error')).toBeInTheDocument();
+      });
+
+      expect(screen.getByTestId('real-sim-error')).toHaveTextContent('function name cannot be empty');
+    });
+
+    it('aborts the in-flight request when Cancel is clicked and never applies its result', async () => {
+      let rejectFetch: (reason: unknown) => void = () => {};
+      (global.fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFetch = reject;
+          }),
+      );
+
+      render(<TransactionSimulator />);
+
+      fireEvent.change(screen.getByTestId('real-wasm-input'), { target: { value: 'AGFzbQ==' } });
+      fireEvent.change(screen.getByTestId('real-function-input'), { target: { value: 'increment' } });
+      fireEvent.click(screen.getByTestId('run-real-sim-btn'));
+
+      const cancelBtn = await screen.findByTestId('cancel-real-sim-btn');
+      fireEvent.click(cancelBtn);
+
+      // Simulate the aborted fetch rejecting, as a real AbortController-driven fetch would.
+      const abortError = new DOMException('The operation was aborted.', 'AbortError');
+      rejectFetch(abortError);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('cancel-real-sim-btn')).not.toBeInTheDocument();
+      });
+
+      expect(screen.queryByTestId('real-sim-result')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('real-sim-error')).not.toBeInTheDocument();
+    });
   });
 });

@@ -55,7 +55,7 @@ exclude = [
 resolver = "2"
 
 [workspace.package]
-version = "1.44.0"
+version = "1.45.0"
 edition = "2021"
 rust-version = "1.91.0"
 license = "MIT"

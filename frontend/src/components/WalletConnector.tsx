@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { Wallet, LogOut, Copy, CheckCircle2, AlertTriangle, RefreshCw, ExternalLink } from 'lucide-react';
+import { useDemoMode } from '../hooks/useDemoMode';
 import './WalletConnector.css';
 
 type WalletType = 'freighter' | 'albedo' | 'xbull';
@@ -75,7 +76,11 @@ function readPersistedWalletState(): PersistedWalletState {
   }
 }
 
-/** Simulate wallet connection (replace with real SDK calls in production). */
+/**
+ * Simulate a wallet connection. Only ever called when demo mode (see
+ * useDemoMode) is on — replace with real @stellar/freighter-api / albedo-link /
+ * xBull SDK calls to support real wallet connections.
+ */
 async function mockConnect(walletType: WalletType, network: Network): Promise<ConnectedWallet> {
   await new Promise(r => setTimeout(r, 900));
   // In a real integration: use @stellar/freighter-api, albedo-link, etc.
@@ -84,6 +89,7 @@ async function mockConnect(walletType: WalletType, network: Network): Promise<Co
 }
 
 export const WalletConnector: React.FC = () => {
+  const demoMode = useDemoMode();
   const [initialState] = useState(readPersistedWalletState);
   const [status, setStatus]       = useState<ConnectionStatus>(initialState.wallet ? 'connected' : 'disconnected');
   const [wallet, setWallet]       = useState<ConnectedWallet | null>(initialState.wallet);
@@ -101,6 +107,14 @@ export const WalletConnector: React.FC = () => {
   }, [network, wallet]);
 
   const connectToNetwork = useCallback(async (walletType: WalletType, targetNetwork: Network) => {
+    if (!demoMode) {
+      // No real wallet SDK (Freighter/Albedo/xBull) is wired up yet — be honest
+      // about that instead of faking a connection outside demo mode.
+      setNetwork(targetNetwork);
+      setError('Wallet integration is not yet connected to a real signer. Enable demo mode to preview this flow with simulated data.');
+      setStatus('error');
+      return;
+    }
     setStatus('connecting');
     setWallet(null);
     setNetwork(targetNetwork);
@@ -113,7 +127,7 @@ export const WalletConnector: React.FC = () => {
       setError(e.message ?? 'Connection failed');
       setStatus('error');
     }
-  }, []);
+  }, [demoMode]);
 
   const handleConnect = useCallback((walletType: WalletType) => {
     return connectToNetwork(walletType, network);

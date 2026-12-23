@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -33,8 +33,6 @@ pub struct LogRetentionPolicy {
     pub retention_days: u32,
     /// Whether automatic retention pruning is enabled.
     pub auto_prune_enabled: bool,
-    /// Number of future months of partitions to pre-create.
-    pub precreate_months_ahead: u32,
 }
 
 impl Default for LogRetentionPolicy {
@@ -42,18 +40,15 @@ impl Default for LogRetentionPolicy {
         Self {
             retention_days: 90,
             auto_prune_enabled: true,
-            precreate_months_ahead: 3,
         }
     }
 }
 
-/// Execution summary of retention maintenance and partition rotation (#1217).
+/// Execution summary of retention maintenance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionMaintenanceReport {
     pub purged_records_count: u64,
-    pub created_partitions: Vec<String>,
-    pub dropped_partitions: Vec<String>,
     pub execution_timestamp: DateTime<Utc>,
 }
 
@@ -73,66 +68,6 @@ impl ContractCallLogger {
         )
     }
 
-    /// Formats standard partition table name for a specific year and month.
-    pub fn get_partition_table_name(year: i32, month: u32) -> String {
-        format!("contract_call_logs_{:04}_{:02}", year, month)
-    }
-
-    /// Generates PostgreSQL declarative partition DDL for a given month.
-    pub fn generate_monthly_partition_ddl(year: i32, month: u32) -> String {
-        let (next_year, next_month) = if month == 12 {
-            (year + 1, 1)
-        } else {
-            (year, month + 1)
-        };
-
-        let partition_name = Self::get_partition_table_name(year, month);
-        let from_bound = format!("{:04}-{:02}-01 00:00:00+00", year, month);
-        let to_bound = format!("{:04}-{:02}-01 00:00:00+00", next_year, next_month);
-
-        format!(
-            "CREATE TABLE IF NOT EXISTS {partition_name} PARTITION OF contract_call_logs \
-             FOR VALUES FROM ('{from_bound}') TO ('{to_bound}');"
-        )
-    }
-
-    /// Computes the list of (year, month) pairs spanning current date to `months_ahead`.
-    pub fn get_months_sequence(from_date: DateTime<Utc>, months_ahead: u32) -> Vec<(i32, u32)> {
-        let mut result = Vec::new();
-        let mut cur_year = from_date.year();
-        let mut cur_month = from_date.month();
-
-        for _ in 0..=months_ahead {
-            result.push((cur_year, cur_month));
-            if cur_month == 12 {
-                cur_year += 1;
-                cur_month = 1;
-            } else {
-                cur_month += 1;
-            }
-        }
-        result
-    }
-
-    /// Pre-creates declarative monthly partitions up to `months_ahead` in advance.
-    pub async fn ensure_monthly_partitions(
-        &self,
-        from_date: DateTime<Utc>,
-        months_ahead: u32,
-    ) -> Result<Vec<String>, AppError> {
-        let months = Self::get_months_sequence(from_date, months_ahead);
-        let mut created = Vec::new();
-
-        for (year, month) in months {
-            let partition_name = Self::get_partition_table_name(year, month);
-            let ddl = Self::generate_monthly_partition_ddl(year, month);
-            let _ = sqlx::query(&ddl).execute(&self.db).await;
-            created.push(partition_name);
-        }
-
-        Ok(created)
-    }
-
     /// Prunes invocation logs older than the specified retention window in days.
     pub async fn purge_expired_logs(&self, retention_days: u32) -> Result<u64, AppError> {
         let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
@@ -145,62 +80,20 @@ impl ContractCallLogger {
         Ok(result.rows_affected())
     }
 
-    /// Drops monthly partitions whose upper boundary is older than the retention threshold.
-    pub async fn drop_expired_partitions(
-        &self,
-        from_date: DateTime<Utc>,
-        retention_months: u32,
-    ) -> Result<Vec<String>, AppError> {
-        let total_months = (from_date.year() * 12) + (from_date.month() as i32) - 1;
-        let threshold_total = total_months - (retention_months as i32);
-        let threshold_year = threshold_total / 12;
-        let threshold_month = ((threshold_total % 12) + 1) as u32;
-
-        let threshold_name = Self::get_partition_table_name(threshold_year, threshold_month);
-
-        let rows = sqlx::query_scalar::<_, String>(
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'contract_call_logs_20%'"
-        )
-        .fetch_all(&self.db)
-        .await
-        .unwrap_or_default();
-
-        let mut dropped = Vec::new();
-        for table in rows {
-            if table < threshold_name {
-                let drop_sql = format!("DROP TABLE IF EXISTS {} CASCADE;", table);
-                if sqlx::query(&drop_sql).execute(&self.db).await.is_ok() {
-                    dropped.push(table);
-                }
-            }
-        }
-
-        Ok(dropped)
-    }
-
-    /// Runs complete scheduled retention maintenance (partition generation + pruning).
+    /// Runs scheduled retention maintenance by pruning expired rows.
     pub async fn run_retention_maintenance(
         &self,
         policy: &LogRetentionPolicy,
     ) -> Result<RetentionMaintenanceReport, AppError> {
         let now = Utc::now();
-        let created_partitions = self
-            .ensure_monthly_partitions(now, policy.precreate_months_ahead)
-            .await?;
-
         let purged_records_count = if policy.auto_prune_enabled {
             self.purge_expired_logs(policy.retention_days).await?
         } else {
             0
         };
 
-        let retention_months = (policy.retention_days / 30).max(1);
-        let dropped_partitions = self.drop_expired_partitions(now, retention_months).await?;
-
         Ok(RetentionMaintenanceReport {
             purged_records_count,
-            created_partitions,
-            dropped_partitions,
             execution_timestamp: now,
         })
     }
@@ -359,47 +252,11 @@ impl ContractCallLogger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn test_partition_table_name_formatting() {
-        assert_eq!(
-            ContractCallLogger::get_partition_table_name(2026, 5),
-            "contract_call_logs_2026_05"
-        );
-        assert_eq!(
-            ContractCallLogger::get_partition_table_name(2026, 12),
-            "contract_call_logs_2026_12"
-        );
-    }
-
-    #[test]
-    fn test_generate_monthly_partition_ddl() {
-        let ddl = ContractCallLogger::generate_monthly_partition_ddl(2026, 5);
-        assert!(ddl.contains("contract_call_logs_2026_05 PARTITION OF contract_call_logs"));
-        assert!(ddl.contains("FROM ('2026-05-01 00:00:00+00')"));
-        assert!(ddl.contains("TO ('2026-06-01 00:00:00+00')"));
-
-        // Year boundary transition test
-        let dec_ddl = ContractCallLogger::generate_monthly_partition_ddl(2026, 12);
-        assert!(dec_ddl.contains("contract_call_logs_2026_12 PARTITION OF contract_call_logs"));
-        assert!(dec_ddl.contains("FROM ('2026-12-01 00:00:00+00')"));
-        assert!(dec_ddl.contains("TO ('2027-01-01 00:00:00+00')"));
-    }
-
-    #[test]
-    fn test_get_months_sequence() {
-        let date = Utc.with_ymd_and_hms(2026, 11, 15, 0, 0, 0).unwrap();
-        let seq = ContractCallLogger::get_months_sequence(date, 3);
-        assert_eq!(seq, vec![(2026, 11), (2026, 12), (2027, 1), (2027, 2)]);
-    }
-
     #[test]
     fn test_retention_policy_defaults() {
         let policy = LogRetentionPolicy::default();
         assert_eq!(policy.retention_days, 90);
         assert!(policy.auto_prune_enabled);
-        assert_eq!(policy.precreate_months_ahead, 3);
     }
 
     #[tokio::test]

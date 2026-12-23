@@ -408,68 +408,158 @@ macro_rules! assert_not_emitted {
 /// crate::assert_approx_eq!(100_i128, 101_i128, 1_i128);
 /// crate::assert_approx_eq!(10.0_f64, 10.01_f64, 0.02_f64);
 /// ```
+///
+/// NaN values and non-finite tolerances are rejected. Equal infinities are
+/// considered equal; an infinity cannot be approximately equal to a different
+/// value.
+#[doc(hidden)]
+pub trait ApproxEqValue: Copy + PartialOrd + core::fmt::Debug {
+    fn is_nan(value: Self) -> bool;
+    fn is_valid_tolerance(tolerance: Self) -> bool;
+    fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self>;
+}
+
+macro_rules! impl_signed_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(_: Self) -> bool {
+                    false
+                }
+
+                fn is_valid_tolerance(tolerance: Self) -> bool {
+                    tolerance >= 0
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual >= expected {
+                        actual.checked_sub(expected)
+                    } else {
+                        expected.checked_sub(actual)
+                    }
+                }
+            }
+        )+
+    };
+}
+
+macro_rules! impl_unsigned_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(_: Self) -> bool {
+                    false
+                }
+
+                fn is_valid_tolerance(_: Self) -> bool {
+                    true
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual >= expected {
+                        actual.checked_sub(expected)
+                    } else {
+                        expected.checked_sub(actual)
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_signed_approx_eq!(i8, i16, i32, i64, i128, isize);
+impl_unsigned_approx_eq!(u8, u16, u32, u64, u128, usize);
+
+macro_rules! impl_float_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(value: Self) -> bool {
+                    value.is_nan()
+                }
+
+                fn is_valid_tolerance(tolerance: Self) -> bool {
+                    tolerance.is_finite() && tolerance >= 0.0
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual == expected {
+                        Some(0.0)
+                    } else if actual.is_finite() && expected.is_finite() {
+                        Some((actual - expected).abs())
+                    } else {
+                        None
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_float_approx_eq!(f32, f64);
+
+#[doc(hidden)]
+pub fn assert_approx_eq_impl<T: ApproxEqValue>(
+    actual: T,
+    expected: T,
+    tolerance: T,
+    message: Option<&str>,
+) {
+    let message = message.unwrap_or("assert_approx_eq! failed");
+    assert!(
+        !T::is_nan(actual) && !T::is_nan(expected) && !T::is_nan(tolerance),
+        "{}: NaN is not a valid input.\n\
+         \n\
+         actual    = {:?}\n\
+         expected  = {:?}\n\
+         tolerance = {:?}",
+        message,
+        actual,
+        expected,
+        tolerance,
+    );
+    assert!(
+        T::is_valid_tolerance(tolerance),
+        "{}: tolerance must be non-negative and finite.\n\
+         \n\
+         actual    = {:?}\n\
+         expected  = {:?}\n\
+         tolerance = {:?}",
+        message,
+        actual,
+        expected,
+        tolerance,
+    );
+
+    let difference = T::checked_abs_diff(actual, expected);
+    assert!(
+        matches!(difference, Some(value) if value <= tolerance),
+        "{}: difference {:?} exceeds tolerance {:?}.\n\
+         \n\
+         actual   = {:?}\n\
+         expected = {:?}",
+        message,
+        difference,
+        tolerance,
+        actual,
+        expected,
+    );
+}
+
 #[macro_export]
 macro_rules! assert_approx_eq {
     ($actual:expr, $expected:expr, $tolerance:expr, $msg:literal) => {{
         let __actual = $actual;
         let __expected = $expected;
         let __tolerance = $tolerance;
-        let __diff = if __actual >= __expected {
-            __actual - __expected
-        } else {
-            __expected - __actual
-        };
-        assert!(
-            __tolerance >= __tolerance - __tolerance,
-            "{}: tolerance must be non-negative",
-            $msg,
-        );
-        assert!(
-            __diff <= __tolerance,
-            "{}: difference {:?} exceeds tolerance {:?}",
-            $msg,
-            __diff,
-            __tolerance,
-        );
+        $crate::macros::assert_approx_eq_impl(__actual, __expected, __tolerance, Some($msg));
     }};
     ($actual:expr, $expected:expr, $tolerance:expr) => {{
         let __actual = $actual;
         let __expected = $expected;
         let __tolerance = $tolerance;
-        let __zero = __tolerance - __tolerance;
-
-        assert!(
-            __tolerance >= __zero,
-            "assert_approx_eq! failed: tolerance must be non-negative.\n\
-             \n\
-             actual    = {:?}\n\
-             expected  = {:?}\n\
-             tolerance = {:?}",
-            __actual,
-            __expected,
-            __tolerance,
-        );
-
-        let __diff = if __actual >= __expected {
-            __actual - __expected
-        } else {
-            __expected - __actual
-        };
-
-        assert!(
-            __diff <= __tolerance,
-            "assert_approx_eq! failed: difference exceeds tolerance.\n\
-             \n\
-             actual     = {:?}\n\
-             expected   = {:?}\n\
-             difference = {:?}\n\
-             tolerance  = {:?}",
-            __actual,
-            __expected,
-             __diff,
-             __tolerance,
-         );
-     }};
+        $crate::macros::assert_approx_eq_impl(__actual, __expected, __tolerance, None);
+    }};
 }
 
 /// Asserts that a storage entry does not exceed a configured byte threshold.
@@ -784,5 +874,60 @@ mod tests {
     #[should_panic(expected = "fee split rounding")]
     fn test_assert_approx_eq_includes_custom_message() {
         crate::assert_approx_eq!(100_i128, 200_i128, 1_i128, "fee split rounding");
+    }
+
+    #[test]
+    fn test_assert_approx_eq_handles_signed_integer_boundaries() {
+        crate::assert_approx_eq!(i64::MIN, i64::MIN, 0_i64);
+        crate::assert_approx_eq!(i64::MIN + 1, i64::MIN, 1_i64);
+        crate::assert_approx_eq!(i64::MAX, i64::MAX - 1, 1_i64);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_difference_beyond_integer_range() {
+        crate::assert_approx_eq!(i64::MIN, i64::MAX, i64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_actual() {
+        crate::assert_approx_eq!(f64::NAN, 1.0_f64, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_expected() {
+        crate::assert_approx_eq!(1.0_f64, f64::NAN, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_tolerance() {
+        crate::assert_approx_eq!(1.0_f64, 1.0_f64, f64::NAN);
+    }
+
+    #[test]
+    fn test_assert_approx_eq_accepts_equal_infinities() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::INFINITY, 0.0_f64);
+        crate::assert_approx_eq!(f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_unequal_infinities() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::NEG_INFINITY, f64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_infinity_against_finite_value() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::MAX, f64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "tolerance must be non-negative and finite")]
+    fn test_assert_approx_eq_rejects_infinite_tolerance() {
+        crate::assert_approx_eq!(1.0_f64, 1.0_f64, f64::INFINITY);
     }
 }

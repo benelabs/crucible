@@ -20,6 +20,10 @@ path = "src/bin/backup.rs"
 name = "ci-report"
 path = "src/bin/ci_report.rs"
 
+[[bin]]
+name = "migrate"
+path = "src/bin/migrate.rs"
+
 [[bench]]
 name = "performance"
 harness = false

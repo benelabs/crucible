@@ -124,6 +124,23 @@
   box-shadow: 0 0 15px rgba(139, 92, 246, 0.15);
 }
 
+.tab-btn:focus-visible {
+  outline: 2px solid #c084fc;
+  outline-offset: 2px;
+}
+
+.tab-loading,
+.tab-error {
+  padding: 24px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.tab-error h3 {
+  color: #e2e8f0;
+  margin-bottom: 8px;
+}
+
 .admin-route-denied,
 .contract-docs {
   margin: 24px auto;

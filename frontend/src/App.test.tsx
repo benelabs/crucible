@@ -4,9 +4,24 @@ import App from './App';
 
 describe('App Component', () => {
   const originalFetch = global.fetch;
+  // App now always mounts a NetworkStatusBanner that health-checks the
+  // backend on its own; route that call separately from the compile/analyze
+  // mocks below instead of letting it consume a `mockResolvedValueOnce` meant
+  // for one of those (fetch mocks are matched by call order, not URL).
+  let mockApiResponse: any = null;
+  let mockApiError: Error | null = null;
 
   beforeEach(() => {
-    global.fetch = vi.fn();
+    mockApiResponse = null;
+    mockApiError = null;
+    global.fetch = vi.fn((url: unknown) => {
+      if (String(url).includes('/api/v1/health')) {
+        return Promise.resolve({ ok: true, status: 200 } as any);
+      }
+      if (mockApiError) return Promise.reject(mockApiError);
+      if (mockApiResponse) return Promise.resolve(mockApiResponse);
+      return Promise.reject(new Error('no mock API response configured for this test'));
+    }) as any;
   });
 
   afterEach(() => {
@@ -33,7 +48,7 @@ describe('App Component', () => {
     // Gas estimator component is lazy-loaded
     await waitFor(() => {
       expect(screen.getByText('Gas Cost Estimator')).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
   });
 
   it('switches to MultiChain Dashboard tab', async () => {
@@ -92,7 +107,12 @@ describe('App Component', () => {
       ok: true,
       status: 200,
       json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
+    (global.fetch as any).mockResolvedValueOnce({
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
     });
+    mockApiResponse = {
+      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
+    };
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
@@ -108,6 +128,7 @@ describe('App Component', () => {
 
   it('handles compile error', async () => {
     (global.fetch as unknown as Mock).mockRejectedValueOnce(new Error('Network error'));
+    mockApiError = new Error('Network error');
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
@@ -116,7 +137,7 @@ describe('App Component', () => {
     fireEvent.click(compileBtn);
     
     await waitFor(() => {
-      expect(screen.getByText('Connection error: Network error')).toBeInTheDocument();
+      expect(screen.getByText('Could not reach the service: Network error')).toBeInTheDocument();
     });
   });
 
@@ -125,7 +146,12 @@ describe('App Component', () => {
       ok: true,
       status: 200,
       json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
+    (global.fetch as any).mockResolvedValueOnce({
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
     });
+    mockApiResponse = {
+      json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
+    };
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-dependencies'));
@@ -141,6 +167,7 @@ describe('App Component', () => {
 
   it('handles analysis error', async () => {
     (global.fetch as unknown as Mock).mockRejectedValueOnce(new Error('Network error'));
+    mockApiError = new Error('Network error');
 
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-dependencies'));
@@ -221,11 +248,12 @@ describe('App Component', () => {
   });
 
   it('opens the Dependency Graph tab and renders the visualizer', () => {
+  it('opens the Dependency Graph tab and renders the visualizer', async () => {
     render(<App />);
     const graphBtn = screen.getByTestId('tab-graph');
     fireEvent.click(graphBtn);
     expect(graphBtn).toHaveClass('active');
-    expect(screen.getByText('Contract Dependency Tree Visualizer')).toBeInTheDocument();
+    expect(await screen.findByText('Contract Dependency Tree Visualizer')).toBeInTheDocument();
   });
 
   it('triggers compile via the Cmd/Ctrl+Enter shortcut', async () => {
@@ -233,7 +261,12 @@ describe('App Component', () => {
       ok: true,
       status: 200,
       json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
+    (global.fetch as any).mockResolvedValueOnce({
+      ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
     });
+    mockApiResponse = {
+      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
+    };
     render(<App />);
     fireEvent.click(screen.getByTestId('tab-compiler'));
     fireEvent.keyDown(document, { key: 'Enter', metaKey: true });

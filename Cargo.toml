@@ -55,7 +55,7 @@ exclude = [
 resolver = "2"
 
 [workspace.package]
-version = "1.44.0"
+version = "1.47.0"
 edition = "2021"
 rust-version = "1.91.0"
 license = "MIT"
@@ -73,4 +73,4 @@ overflow-checks = true
 
 [workspace.dependencies]
 soroban-sdk = { version = "28", features = ["testutils"] }
-crucible-macros = { path = "crucible-macros", version = "1.16.0" }
+crucible-macros = { path = "crucible-macros", version = "1.44.0" }

@@ -23,6 +23,7 @@ import {
 } from './eventFeed';
 import { useEventFeed } from './useEventFeed';
 import './EventListenerDashboard.css';
+import { downloadCsv } from '../utils/csvExport';
 
 export type EventListenerDashboardProps = {
   /** Event source. Defaults to the built-in simulated stream. */
@@ -171,6 +172,7 @@ export const EventListenerDashboard: React.FC<EventListenerDashboardProps> = ({ 
         </label>
 
         <div className="listener-actions">
+          <button type="button" onClick={() => downloadCsv('contract-events.csv', visibleEvents as unknown as Array<Record<string, unknown>>)} data-testid="export-events-csv">Export CSV</button>
           {status === 'connected' ? (
             <button type="button" onClick={pause} data-testid="pause-feed" title="Pause live feed">
               <CirclePause size={17} />

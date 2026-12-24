@@ -1,105 +1,238 @@
 import React, { useState, useEffect } from 'react';
 import { Globe, Plus, Trash2, CheckCircle2, AlertTriangle, Cpu, Link2, Key, Activity } from 'lucide-react';
+import { useDemoMode } from '../hooks/useDemoMode';
 import './MultiChainDashboard.css';
+import {
+  DEFAULT_NETWORKS,
+  checkNetworkHealth,
+  getHealthRetryDelay,
+  HEALTH_POLL_INTERVAL_MS,
+  HEALTH_RETRY_MAX_MS,
+  loadCustomNetworks,
+  RPC_TIMEOUT_MS,
+  saveCustomNetworks,
+  validateCustomNetwork,
+} from './multiChainNetworks';
+import type { NetworkConfig, NetworkHealth } from './multiChainNetworks';
 
+function persistNetworks(networks: NetworkConfig[], isProduction: boolean): string | null {
+  try {
+    return saveCustomNetworks(window.localStorage, networks, isProduction);
+  } catch {
+    return 'Custom networks could not be saved to browser storage. Check available storage and try again.';
+  }
+}
+
+function getInitialNetworkConfig(isProduction: boolean): {
+  networks: NetworkConfig[];
+  storageError: string | null;
+} {
+  try {
+    const loaded = loadCustomNetworks(window.localStorage, isProduction);
+    return {
+      networks: loaded.networks.length > 0 ? [...DEFAULT_NETWORKS, ...loaded.networks] : DEFAULT_NETWORKS,
+      storageError: loaded.error,
+    };
+  } catch {
+    return {
+      networks: DEFAULT_NETWORKS,
+      storageError: 'Custom networks could not be loaded from browser storage.',
+    };
+  }
+}
+
+const EMPTY_HEALTH: NetworkHealth = {
+  status: 'pending',
+  pingMs: null,
+  latestLedger: null,
+};
+
+interface MultiChainDashboardProps {
+  fetchImpl?: typeof fetch;
+  isProduction?: boolean;
+  healthTimeoutMs?: number;
+  healthPollIntervalMs?: number;
+}
+
+export const MultiChainDashboard: React.FC<MultiChainDashboardProps> = ({
+  fetchImpl,
+  isProduction = import.meta.env.PROD,
+  healthTimeoutMs = RPC_TIMEOUT_MS,
+  healthPollIntervalMs = HEALTH_POLL_INTERVAL_MS,
+}) => {
+  const [initialNetworkConfig] = useState(() => getInitialNetworkConfig(isProduction));
+  const [networks, setNetworks] = useState<NetworkConfig[]>(initialNetworkConfig.networks);
+  const [healthByNetwork, setHealthByNetwork] = useState<Record<string, NetworkHealth>>({});
+  const [selectedNetwork, setSelectedNetwork] = useState<string>('testnet');
+  const [showAddForm, setShowAddForm] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(initialNetworkConfig.storageError);
+  
 interface Network {
   id: string;
   name: string;
   rpcUrl: string;
   passphrase: string;
-  status: 'online' | 'offline';
-  pingMs: number;
-  latestLedger: number;
-  activeContractsCount: number;
+  status: 'online' | 'offline' | 'unknown';
+  pingMs: number | null;
+  latestLedger: number | null;
+  activeContractsCount: number | null;
   isCustom?: boolean;
 }
 
-const DEFAULT_NETWORKS: Network[] = [
+const NETWORK_IDENTITY: Array<Pick<Network, 'id' | 'name' | 'rpcUrl' | 'passphrase'>> = [
   {
     id: 'mainnet',
     name: 'Soroban Mainnet',
     rpcUrl: 'https://soroban-mainnet.stellar.org:443',
     passphrase: 'Public Global Stellar Network ; October 2015',
-    status: 'online',
-    pingMs: 82,
-    latestLedger: 1045231,
-    activeContractsCount: 1420,
   },
   {
     id: 'testnet',
     name: 'Soroban Testnet',
     rpcUrl: 'https://soroban-testnet.stellar.org',
     passphrase: 'Test SDF Network ; September 2015',
-    status: 'online',
-    pingMs: 34,
-    latestLedger: 452934,
-    activeContractsCount: 328,
   },
   {
     id: 'futurenet',
     name: 'Soroban Futurenet',
     rpcUrl: 'https://rpc-futurenet.stellar.org',
     passphrase: 'Test SDF Future Network ; October 2022',
-    status: 'online',
-    pingMs: 56,
-    latestLedger: 98124,
-    activeContractsCount: 94,
   },
   {
     id: 'sandbox',
     name: 'Local Sandbox',
     rpcUrl: 'http://localhost:8000',
     passphrase: 'Standalone Network ; Standalone',
-    status: 'online',
-    pingMs: 2,
-    latestLedger: 4239,
-    activeContractsCount: 15,
   },
 ];
 
+// Simulated health metrics, used only in demo mode. No network pinging
+// actually happens anywhere in this component (see issue #1429) — outside
+// demo mode these fields are reported as unknown rather than faked.
+const DEMO_METRICS: Record<string, Pick<Network, 'status' | 'pingMs' | 'latestLedger' | 'activeContractsCount'>> = {
+  mainnet: { status: 'online', pingMs: 82, latestLedger: 1045231, activeContractsCount: 1420 },
+  testnet: { status: 'online', pingMs: 34, latestLedger: 452934, activeContractsCount: 328 },
+  futurenet: { status: 'online', pingMs: 56, latestLedger: 98124, activeContractsCount: 94 },
+  sandbox: { status: 'online', pingMs: 2, latestLedger: 4239, activeContractsCount: 15 },
+};
+
+function buildDefaultNetworks(demoMode: boolean): Network[] {
+  return NETWORK_IDENTITY.map(identity => ({
+    ...identity,
+    ...(demoMode
+      ? DEMO_METRICS[identity.id]
+      : { status: 'unknown' as const, pingMs: null, latestLedger: null, activeContractsCount: null }),
+  }));
+}
+
 export const MultiChainDashboard: React.FC = () => {
-  const [networks, setNetworks] = useState<Network[]>(DEFAULT_NETWORKS);
+  const demoMode = useDemoMode();
+  const [networks, setNetworks] = useState<Network[]>(() => buildDefaultNetworks(demoMode));
   const [selectedNetwork, setSelectedNetwork] = useState<string>('testnet');
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
-  
+
   // Form fields
   const [newName, setNewName] = useState<string>('');
   const [newRpc, setNewRpc] = useState<string>('');
   const [newPassphrase, setNewPassphrase] = useState<string>('');
 
   useEffect(() => {
+    const controller = new AbortController();
+    const timers = new Set<number>();
+
+    networks.forEach((network) => {
+      let failures = 0;
+      const schedulePoll = (poll: () => Promise<void>, delay: number) => {
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          void poll();
+        }, delay);
+        timers.add(timer);
+      };
+
+      const poll = async () => {
+        const result = await checkNetworkHealth(network, {
+          fetchImpl,
+          timeoutMs: healthTimeoutMs,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        setHealthByNetwork((current) => ({ ...current, [network.id]: result }));
+        if (result.status === 'online') failures = 0;
+        const delay = result.status === 'online' ? healthPollIntervalMs : getHealthRetryDelay(++failures);
+        schedulePoll(poll, Math.min(delay, HEALTH_RETRY_MAX_MS));
+      };
+
+      void poll();
+    });
+
+    return () => {
+      controller.abort();
+      timers.forEach(window.clearTimeout);
+      timers.clear();
+    };
+  }, [networks, fetchImpl, healthTimeoutMs, healthPollIntervalMs]);
+    const defaults = buildDefaultNetworks(demoMode);
     const saved = localStorage.getItem('crucible_custom_networks');
     if (saved) {
       try {
         const parsed = JSON.parse(saved) as Network[];
-        setNetworks([...DEFAULT_NETWORKS, ...parsed]);
+        setNetworks([...defaults, ...parsed]);
+        return;
       } catch (e) {
         console.error('Failed to parse custom networks', e);
       }
     }
-  }, []);
+    setNetworks(defaults);
+  }, [demoMode]);
 
   const handleAddNetwork = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName || !newRpc || !newPassphrase) return;
+    const input = {
+      name: newName.trim(),
+      rpcUrl: newRpc.trim(),
+      passphrase: newPassphrase.trim(),
+    };
+    const validationError = validateCustomNetwork(input, isProduction);
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
 
+    const newNet: NetworkConfig = {
+      id: `custom-${Date.now()}`,
+      ...input,
+    // No real RPC ping/ledger lookup happens here — only fabricate these
+    // numbers in demo mode, otherwise report them honestly as unknown.
     const newNet: Network = {
       id: `custom-${Date.now()}`,
       name: newName,
       rpcUrl: newRpc,
       passphrase: newPassphrase,
-      status: 'online',
-      pingMs: Math.floor(Math.random() * 40) + 5,
-      latestLedger: Math.floor(Math.random() * 5000) + 100,
-      activeContractsCount: 0,
+      status: demoMode ? 'online' : 'unknown',
+      pingMs: demoMode ? Math.floor(Math.random() * 40) + 5 : null,
+      latestLedger: demoMode ? Math.floor(Math.random() * 5000) + 100 : null,
+      activeContractsCount: demoMode ? 0 : null,
       isCustom: true,
     };
 
+    const defaults = buildDefaultNetworks(demoMode);
     const updated = [...networks.filter(n => n.isCustom), newNet];
-    localStorage.setItem('crucible_custom_networks', JSON.stringify(updated));
+    const saveError = persistNetworks(updated, isProduction);
+    if (saveError) {
+      setStorageError(saveError);
+      return;
+    }
+
+    setStorageError(null);
+    setFormError(null);
     setNetworks([...DEFAULT_NETWORKS, ...updated]);
+    localStorage.setItem('crucible_custom_networks', JSON.stringify(updated));
+    setNetworks([...defaults, ...updated]);
     setSelectedNetwork(newNet.id);
-    
+
     // Reset form
     setNewName('');
     setNewRpc('');
@@ -110,14 +243,23 @@ export const MultiChainDashboard: React.FC = () => {
   const handleDeleteNetwork = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const customOnly = networks.filter(n => n.isCustom && n.id !== id);
-    localStorage.setItem('crucible_custom_networks', JSON.stringify(customOnly));
+    const saveError = persistNetworks(customOnly, isProduction);
+    if (saveError) {
+      setStorageError(saveError);
+      return;
+    }
+
+    setStorageError(null);
     setNetworks([...DEFAULT_NETWORKS, ...customOnly]);
+    localStorage.setItem('crucible_custom_networks', JSON.stringify(customOnly));
+    setNetworks([...buildDefaultNetworks(demoMode), ...customOnly]);
     if (selectedNetwork === id) {
       setSelectedNetwork('testnet');
     }
   };
 
   const selectedNetObj = networks.find(n => n.id === selectedNetwork) || networks[1];
+  const selectedHealth = healthByNetwork[selectedNetObj.id] ?? EMPTY_HEALTH;
 
   return (
     <div className="multichain-container">
@@ -130,6 +272,8 @@ export const MultiChainDashboard: React.FC = () => {
           <p>Deploy, monitor and switch between Stellar and Soroban network nodes</p>
         </div>
       </div>
+
+      {storageError && <p role="alert" className="network-error">{storageError}</p>}
 
       <div className="multichain-content">
         <div className="networks-panel glass-panel">
@@ -181,6 +325,7 @@ export const MultiChainDashboard: React.FC = () => {
                   required
                 />
               </div>
+              {formError && <p role="alert" className="network-error">{formError}</p>}
               <div className="form-actions">
                 <button type="button" className="btn-cancel" onClick={() => setShowAddForm(false)}>Cancel</button>
                 <button type="submit" className="btn-submit">Add Node</button>
@@ -202,8 +347,10 @@ export const MultiChainDashboard: React.FC = () => {
                     {net.isCustom && <span className="custom-badge">Custom</span>}
                   </div>
                   <div className="status-indicator">
-                    <span className={`status-dot ${net.status}`}></span>
-                    <span className="status-text">{net.status}</span>
+                    <span className={`status-dot ${healthByNetwork[net.id]?.status ?? 'pending'}`}></span>
+                    <span className="status-text" data-testid={`network-status-${net.id}`}>
+                      {healthByNetwork[net.id]?.status ?? 'checking'}
+                    </span>
                   </div>
                 </div>
 
@@ -237,13 +384,15 @@ export const MultiChainDashboard: React.FC = () => {
               <p className="active-net-name">{selectedNetObj.name}</p>
             </div>
           </div>
+          {selectedHealth.error && <p role="status" className="network-error">{selectedHealth.error}</p>}
 
           <div className="network-meta-grid">
             <div className="meta-card">
               <Activity size={18} className="meta-icon" />
               <div className="meta-info">
                 <span className="meta-label">Node Ping</span>
-                <span className="meta-value">{selectedNetObj.pingMs} ms</span>
+                <span className="meta-value">{selectedHealth.pingMs === null ? '—' : `${selectedHealth.pingMs} ms`}</span>
+                <span className="meta-value">{selectedNetObj.pingMs !== null ? `${selectedNetObj.pingMs} ms` : 'Unknown'}</span>
               </div>
             </div>
 
@@ -251,7 +400,8 @@ export const MultiChainDashboard: React.FC = () => {
               <CheckCircle2 size={18} className="meta-icon" />
               <div className="meta-info">
                 <span className="meta-label">Latest Ledger</span>
-                <span className="meta-value">#{selectedNetObj.latestLedger.toLocaleString()}</span>
+                <span className="meta-value">{selectedHealth.latestLedger === null ? '—' : `#${selectedHealth.latestLedger.toLocaleString()}`}</span>
+                <span className="meta-value">{selectedNetObj.latestLedger !== null ? `#${selectedNetObj.latestLedger.toLocaleString()}` : 'Unknown'}</span>
               </div>
             </div>
 
@@ -259,10 +409,17 @@ export const MultiChainDashboard: React.FC = () => {
               <AlertTriangle size={18} className="meta-icon" />
               <div className="meta-info">
                 <span className="meta-label">Active Contracts</span>
-                <span className="meta-value">{selectedNetObj.activeContractsCount}</span>
+                <span className="meta-value" title="The Soroban RPC API does not provide a network-wide contract count">N/A</span>
+                <span className="meta-value">{selectedNetObj.activeContractsCount ?? 'Unknown'}</span>
               </div>
             </div>
           </div>
+
+          {!demoMode && (
+            <p className="network-metrics-note" data-testid="network-metrics-note">
+              No live RPC health checks are wired up yet — enable demo mode to preview with simulated metrics.
+            </p>
+          )}
 
           <div className="config-block">
             <h4>Node Endpoint Config</h4>

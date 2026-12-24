@@ -299,9 +299,9 @@ pub async fn startup(State(state): State<HealthState>) -> impl IntoResponse {
 
 /// Marks the application startup sequence as complete.
 ///
-/// Call this after all initialization is done (database migrations, Redis
-/// connection, worker queue setup). After calling this, the `/health/startup`
-/// endpoint will permanently return `200 OK`.
+/// Call this after all dependencies are initialized. Database migrations must
+/// be applied by the migration runner before the application starts. After
+/// calling this, the `/health/startup` endpoint will permanently return `200 OK`.
 ///
 /// # Example
 ///
@@ -309,19 +309,15 @@ pub async fn startup(State(state): State<HealthState>) -> impl IntoResponse {
 /// use backend::api::handlers::health;
 ///
 /// async fn initialize_app() {
-///     // Run migrations
-///     run_migrations().await;
-///     
 ///     // Initialize Redis
 ///     setup_redis().await;
-///     
+///
 ///     // Start workers
 ///     start_workers().await;
-///     
+///
 ///     // Mark startup complete
 ///     health::mark_startup_complete();
 /// }
-/// # async fn run_migrations() {}
 /// # async fn setup_redis() {}
 /// # async fn start_workers() {}
 /// ```

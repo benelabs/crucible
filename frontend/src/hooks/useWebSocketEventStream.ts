@@ -27,7 +27,10 @@ export interface UseWebSocketEventStreamReturn {
   clearEvents: () => void;
 }
 
-const DEFAULT_WS_URL = 'wss://soroban-rpc.mainnet.stellar.org/ws/events';
+// Configurable per environment. Set VITE_WS_URL in .env to override.
+const DEFAULT_WS_URL =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_WS_URL) ||
+  'wss://soroban-rpc.mainnet.stellar.org/ws/events';
 
 export const useWebSocketEventStream = (
   config: SubscriptionConfig = {}
@@ -50,6 +53,11 @@ export const useWebSocketEventStream = (
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const isPausedRef = useRef(false);
+  const subscribedContractsRef = useRef<string[]>(subscribedContracts);
+
+  useEffect(() => {
+    subscribedContractsRef.current = subscribedContracts;
+  }, [subscribedContracts]);
 
   const clearEvents = useCallback(() => {
     setEvents([]);
@@ -112,8 +120,9 @@ export const useWebSocketEventStream = (
         reconnectAttemptsRef.current = 0;
         setError(null);
 
-        // Send pending subscriptions
-        subscribedContracts.forEach((contractId) => {
+        // Send pending subscriptions (read from a ref so this callback never
+        // changes identity when the subscription list changes)
+        subscribedContractsRef.current.forEach((contractId) => {
           ws.send(JSON.stringify({ action: 'subscribe', contractId }));
         });
       };
@@ -121,16 +130,27 @@ export const useWebSocketEventStream = (
       ws.onmessage = (event) => {
         if (isPausedRef.current) return;
 
+        let parsed: unknown;
         try {
-          const parsed = JSON.parse(event.data);
-          if (parsed.type === 'event' && parsed.data) {
-            const newEvent: ContractEvent = parsed.data;
-            setEvents((prev) => [newEvent, ...prev].slice(0, 100));
-          } else if (Array.isArray(parsed)) {
-            setEvents((prev) => [...parsed, ...prev].slice(0, 100));
-          }
+          parsed = JSON.parse(event.data as string);
         } catch {
-          // If raw event object is received
+          console.warn('[WS] Received non-JSON message; dropping.');
+          return;
+        }
+
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          (parsed as Record<string, unknown>).type === 'event' &&
+          (parsed as Record<string, unknown>).data !== undefined
+        ) {
+          const newEvent = (parsed as Record<string, unknown>).data as ContractEvent;
+          setEvents((prev) => [newEvent, ...prev].slice(0, 100));
+        } else if (Array.isArray(parsed)) {
+          setEvents((prev) => [...(parsed as ContractEvent[]), ...prev].slice(0, 100));
+        } else {
+          console.warn('[WS] Unexpected message shape; dropping.', parsed);
         }
       };
 
@@ -155,7 +175,7 @@ export const useWebSocketEventStream = (
       setError(err instanceof Error ? err.message : 'Failed to establish WebSocket connection');
       setConnectionStatus('disconnected');
     }
-  }, [webSocketUrl, autoReconnect, reconnectIntervalMs, maxReconnectAttempts, subscribedContracts]);
+  }, [webSocketUrl, autoReconnect, reconnectIntervalMs, maxReconnectAttempts]);
 
   const pause = useCallback(() => {
     isPausedRef.current = true;

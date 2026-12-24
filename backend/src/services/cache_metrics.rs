@@ -325,45 +325,6 @@ impl CacheMetricsService {
         }
     }
 
-    /// Creates the backing table and indexes when migrations are not available.
-    ///
-    /// Production deployments should prefer SQL migrations. This helper keeps
-    /// integration tests and embedded deployments deterministic.
-    #[instrument(skip(self), fields(service.name = "CacheMetricsService"))]
-    pub async fn ensure_schema(&self) -> Result<(), CacheMetricsError> {
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS cache_metrics (
-                id UUID PRIMARY KEY,
-                namespace TEXT NOT NULL,
-                cache_key TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                hit BOOLEAN,
-                latency_ms BIGINT NOT NULL CHECK (latency_ms >= 0),
-                payload_bytes BIGINT CHECK (payload_bytes >= 0),
-                recorded_at TIMESTAMPTZ NOT NULL,
-                metadata JSONB NOT NULL DEFAULT '{}'::jsonb
-            )
-            "#,
-        )
-        .execute(&self.db)
-        .await?;
-
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_cache_metrics_namespace_time ON cache_metrics(namespace, recorded_at DESC)",
-        )
-        .execute(&self.db)
-        .await?;
-
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_cache_metrics_operation_time ON cache_metrics(operation, recorded_at DESC)",
-        )
-        .execute(&self.db)
-        .await?;
-
-        Ok(())
-    }
-
     /// Records one cache operation.
     ///
     /// Time complexity is O(1) for the insert plus O(k) Redis summary
@@ -784,8 +745,6 @@ mod tests {
             .unwrap();
         let redis = RedisClient::open(redis_url).unwrap();
         let service = Arc::new(CacheMetricsService::with_summary_cache_ttl(db, redis, 1));
-        service.ensure_schema().await.unwrap();
-
         let app = router(service);
         let payload = serde_json::json!({
             "namespace": "integration",

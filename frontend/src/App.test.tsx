@@ -1,5 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import App from './App';
 
 describe('App Component', () => {
@@ -103,6 +103,10 @@ describe('App Component', () => {
   });
 
   it('handles compile success', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
     (global.fetch as any).mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 1024, compileTimeMs: 150, wasmHash: 'abc', logs: 'Compiled' } })
     });
@@ -123,6 +127,7 @@ describe('App Component', () => {
   });
 
   it('handles compile error', async () => {
+    (global.fetch as unknown as Mock).mockRejectedValueOnce(new Error('Network error'));
     mockApiError = new Error('Network error');
 
     render(<App />);
@@ -137,6 +142,10 @@ describe('App Component', () => {
   });
 
   it('handles analysis success', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
     (global.fetch as any).mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ status: 'success', data: { cyclesDetected: false, vulnerabilityCount: 0, dependencies: [{ name: 'serde', version: '1.0', status: 'up-to-date' }] } })
     });
@@ -157,6 +166,7 @@ describe('App Component', () => {
   });
 
   it('handles analysis error', async () => {
+    (global.fetch as unknown as Mock).mockRejectedValueOnce(new Error('Network error'));
     mockApiError = new Error('Network error');
 
     render(<App />);
@@ -170,6 +180,74 @@ describe('App Component', () => {
     });
   });
 
+  it('shows a failure, not a clean scan, when the dependency analysis request rejects', async () => {
+    (global.fetch as unknown as Mock).mockRejectedValueOnce(new Error('Network error'));
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-dependencies'));
+    fireEvent.click(screen.getByTestId('analyze-button'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Connection error: Network error');
+    const result = screen.getByTestId('analyzer-result');
+    expect(within(result).queryByText('Vulnerabilities:', { exact: false })).not.toBeInTheDocument();
+    expect(within(result).queryByText('Cycles:', { exact: false })).not.toBeInTheDocument();
+    expect(result).not.toHaveTextContent('None');
+  });
+
+  it('shows the HTTP status and server message when dependency analysis returns non-2xx', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ status: 'error', error: 'Analyzer unavailable' }),
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-dependencies'));
+    fireEvent.click(screen.getByTestId('analyze-button'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('HTTP 503');
+    expect(alert).toHaveTextContent('Analyzer unavailable');
+    const result = screen.getByTestId('analyzer-result');
+    expect(result).not.toHaveTextContent('Vulnerabilities:');
+    expect(result).not.toHaveTextContent('Cycles:');
+  });
+
+  it('never reports zero vulnerabilities when the analysis response body is unreadable', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-dependencies'));
+    fireEvent.click(screen.getByTestId('analyze-button'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('HTTP 502');
+    expect(screen.getByTestId('analyzer-result')).not.toHaveTextContent('Vulnerabilities:');
+  });
+
+  it('shows the HTTP status when the compile request returns non-2xx', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => ({ status: 'error', error: 'Compiler crashed' }),
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tab-compiler'));
+    fireEvent.click(screen.getByTestId('compile-button'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('HTTP 500');
+    expect(alert).toHaveTextContent('Compiler crashed');
+    expect(screen.getByTestId('compiler-result')).not.toHaveTextContent('Status: success');
+  });
+
+  it('opens the Dependency Graph tab and renders the visualizer', () => {
   it('opens the Dependency Graph tab and renders the visualizer', async () => {
     render(<App />);
     const graphBtn = screen.getByTestId('tab-graph');
@@ -179,6 +257,10 @@ describe('App Component', () => {
   });
 
   it('triggers compile via the Cmd/Ctrl+Enter shortcut', async () => {
+    (global.fetch as unknown as Mock).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
     (global.fetch as any).mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'success', wasmSizeBytes: 10, compileTimeMs: 1, wasmHash: 'x', logs: 'ok' } }),
     });

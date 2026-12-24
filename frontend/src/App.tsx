@@ -7,6 +7,8 @@ import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { lazyTab } from './components/lazyTab';
 import { TabErrorBoundary } from './components/TabErrorBoundary';
 import { ThemeToggle } from './components/ThemeToggle';
+import { ServiceErrorNotice } from './components/ServiceErrorNotice';
+import { failureFromNetworkError, failureFromResponse, type ServiceFailure } from './serviceFailure';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { DemoModeBanner } from './components/DemoModeBanner';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
@@ -187,11 +189,15 @@ function App() {
   const [compileProjName, setCompileProjName] = useState('my-soroban-contract');
   const [compileCode, setCompileCode] = useState(`// Paste Soroban smart contract source here\nuse soroban_sdk::{contract, contractimpl, Env};\n\n#[contract]\npub struct IncrementContract;\n\n#[contractimpl]\nimpl IncrementContract {\n    pub fn increment(env: Env) -> u32 {\n        let mut count: u32 = env.storage().instance().get(&"count").unwrap_or(0);\n        count += 1;\n        env.storage().instance().set(&"count", &count);\n        count\n    }\n}`);
   const [compiling, setCompiling] = useState(false);
+  const [compileResult, setCompileResult] = useState<any>(null);
+  const [compileError, setCompileError] = useState<ServiceFailure | null>(null);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
 
   // Dependency analyzer state
   const [cargoToml, setCargoToml] = useState(`[package]\nname = "my-soroban-contract"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsoroban-sdk = "25.0.0"\nserde = { version = "1.0", features = ["derive"] }\nvulnerable-crate = "0.4.2" # triggers security warning`);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeResult, setAnalyzeResult] = useState<any>(null);
+  const [analyzeError, setAnalyzeError] = useState<ServiceFailure | null>(null);
   const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null);
   const [compile, setCompile] = useState<PanelStatus<CompileData>>({ kind: 'idle' });
   const compileAbort = useRef<AbortController | null>(null);
@@ -231,6 +237,23 @@ function App() {
   }, []);
 
   const handleCompile = async () => {
+    setCompiling(true);
+    setCompileResult(null);
+    setCompileError(null);
+    try {
+      const response = await fetch('http://localhost:3000/api/v1/contracts/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectName: compileProjName, sourceCode: compileCode })
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.status === 'success') {
+        setCompileResult(data.data);
+      } else {
+        setCompileError(response.ok ? { httpStatus: null, message: data?.error || 'Server compilation error' } : failureFromResponse(response.status, data));
+      }
+    } catch (e) {
+      setCompileError(failureFromNetworkError(e));
     compileAbort.current?.abort();
     const controller = new AbortController();
     compileAbort.current = controller;
@@ -263,6 +286,18 @@ function App() {
   };
 
   const handleAnalyze = async () => {
+    setAnalyzing(true);
+    setAnalyzeResult(null);
+    setAnalyzeError(null);
+    try {
+      const response = await fetch('http://localhost:3000/api/v1/contracts/analyze-dependencies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cargoToml })
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.status === 'success') {
+        setAnalyzeResult(data.data);
     analyzeAbort.current?.abort();
     const controller = new AbortController();
     analyzeAbort.current = controller;
@@ -272,8 +307,11 @@ function App() {
       if (data.status === 'success') {
         setAnalyzeResult(data.data as AnalyzeResult);
       } else {
-        setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
+        // A failed analysis must never look like a clean scan: keep it in its own error state.
+        setAnalyzeError(response.ok ? { httpStatus: null, message: data?.error || 'Dependency analysis failed' } : failureFromResponse(response.status, data));
       }
+    } catch (e) {
+      setAnalyzeError(failureFromNetworkError(e));
     } catch {
       setAnalyzeResult({ dependencies: [], cyclesDetected: false, vulnerabilityCount: 0 });
     } finally {
@@ -534,6 +572,10 @@ function App() {
 
               <div className="terminal-side glass-panel" data-testid="compiler-result">
                 <h3>Build Output Logs</h3>
+                {compileError && (
+                  <ServiceErrorNotice title="Compilation request failed" failure={compileError} testId="compiler-error" />
+                )}
+                {!compileError && compileResult ? (
                 {compile.kind === 'loading' && (
                   <PanelLoading testId="compiler-loading" label="Compiling contract. Results appear here when the service responds." />
                 )}
@@ -568,6 +610,8 @@ function App() {
                     )}
                     <pre className="terminal-log-output">{compile.data.logs}</pre>
                   </div>
+                ) : !compileError && (
+                  <div className="terminal-empty-state">
                 )}
                 {compile.kind === 'idle' && (
                   <div className="terminal-empty-state" data-testid="compiler-empty">
@@ -615,6 +659,10 @@ function App() {
 
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">
                 <h3>Vulnerability & Audit Report</h3>
+                {analyzeError && (
+                  <ServiceErrorNotice title="Dependency analysis failed. No audit result is available." failure={analyzeError} testId="analyzer-error" />
+                )}
+                {!analyzeError && analyzeResult ? (
                 {analyze.kind === 'loading' && (
                   <PanelLoading testId="analyzer-loading" label="Analyzing the manifest. Results appear here when the service responds." />
                 )}
@@ -666,6 +714,8 @@ function App() {
                       </div>
                     )}
                   </div>
+                ) : !analyzeError && (
+                  <div className="terminal-empty-state">
                 )}
                 {analyze.kind === 'idle' && (
                   <div className="terminal-empty-state" data-testid="analyzer-empty-prompt">

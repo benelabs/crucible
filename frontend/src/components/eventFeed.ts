@@ -23,7 +23,25 @@ export type ContractEvent = {
 export type EventFilter = {
   severity: 'all' | EventSeverity;
   query: string;
+  /** Contract to subscribe to on the stream. 'all' or undefined means every contract. */
+  contractId?: 'all' | string;
+  /** Client-side topic filter over buffered events. 'all' or undefined means every topic. */
+  topicLabel?: 'all' | string;
 };
+
+/**
+ * Source of events. `subscribe` starts delivery to `listener` and returns the
+ * function that stops it. A `contractId` narrows delivery at the source.
+ */
+export type EventStream = {
+  subscribe: (
+    options: { contractId: string | null },
+    listener: (event: ContractEvent) => void,
+  ) => () => void;
+};
+
+export const DEFAULT_MAX_BUFFER = 80;
+export const MAX_BUFFER_OPTIONS = [20, 80, 200] as const;
 
 const eventTemplates = [
   {
@@ -114,8 +132,26 @@ export const createInitialEvents = (): ContractEvent[] =>
     ledgerClosedAt: initialTimestamps[index],
   }));
 
-export const createNextEvent = (sequence: number, baseLedger: number): ContractEvent => {
-  const template = eventTemplates[sequence % eventTemplates.length];
+export const EVENT_CONTRACT_IDS: string[] = Array.from(
+  new Set(eventTemplates.map((template) => template.contractId)),
+);
+
+export const EVENT_TOPIC_LABELS: string[] = Array.from(
+  new Set(eventTemplates.map((template) => template.topicLabel)),
+);
+
+export const createNextEvent = (
+  sequence: number,
+  baseLedger: number,
+  contractId: string | null = null,
+): ContractEvent | null => {
+  const candidates = contractId
+    ? eventTemplates.filter((candidate) => candidate.contractId === contractId)
+    : eventTemplates;
+  if (candidates.length === 0) {
+    return null;
+  }
+  const template = candidates[sequence % candidates.length];
   const eventId = `000085903640888${String(2000 + sequence).padStart(4, '0')}-0000000001`;
   return {
     ...template,
@@ -127,12 +163,38 @@ export const createNextEvent = (sequence: number, baseLedger: number): ContractE
   };
 };
 
+/**
+ * Prepends `incoming` (oldest first, as they arrived) to the newest-first
+ * `current` buffer and keeps at most `maxBuffer` entries. Returns how many
+ * events were evicted so the UI can report them.
+ */
+export const appendBoundedEvents = (
+  current: ContractEvent[],
+  incoming: ContractEvent[],
+  maxBuffer: number,
+): { events: ContractEvent[]; evicted: number } => {
+  const limit = Math.max(1, Math.floor(maxBuffer));
+  const combined = [...incoming].reverse().concat(current);
+  const events = combined.length > limit ? combined.slice(0, limit) : combined;
+  return { events, evicted: combined.length - events.length };
+};
+
 export const filterEvents = (events: ContractEvent[], filter: EventFilter): ContractEvent[] => {
   const query = filter.query.trim().toLowerCase();
+  const contractFilter = filter.contractId && filter.contractId !== 'all' ? filter.contractId : null;
+  const topicFilter = filter.topicLabel && filter.topicLabel !== 'all' ? filter.topicLabel : null;
 
   return events.filter((event) => {
     const severityMatches = filter.severity === 'all' || event.severity === filter.severity;
     if (!severityMatches) {
+      return false;
+    }
+
+    if (contractFilter && event.contractId !== contractFilter) {
+      return false;
+    }
+
+    if (topicFilter && event.topicLabel !== topicFilter) {
       return false;
     }
 
@@ -161,3 +223,28 @@ export const formatEventTime = (timestamp: string): string =>
     second: '2-digit',
     hour12: false,
   }).format(new Date(timestamp));
+
+type SimulatedStreamOptions = {
+  /** Delay between generated events. */
+  intervalMs: number;
+  /** Ledger number the simulated stream starts from. */
+  baseLedger?: number;
+};
+
+/**
+ * Deterministic in-browser stream used until a real RPC event source is wired
+ * in. Each subscription runs its own timer and stops when unsubscribed.
+ */
+export const createSimulatedStream = ({ intervalMs, baseLedger = 12_940_250 }: SimulatedStreamOptions): EventStream => ({
+  subscribe: ({ contractId }, listener) => {
+    let sequence = 1;
+    const intervalId = setInterval(() => {
+      const event = createNextEvent(sequence, baseLedger, contractId);
+      sequence += 1;
+      if (event) {
+        listener(event);
+      }
+    }, intervalMs);
+    return () => clearInterval(intervalId);
+  },
+});

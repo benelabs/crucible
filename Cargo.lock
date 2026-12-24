@@ -488,7 +488,7 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "jsonwebtoken",
+ "hyper-util",
  "mime",
  "mockall",
  "moka",

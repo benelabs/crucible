@@ -46,3 +46,9 @@ jobs:
 
       - name: Lint migrations and apply them to a real Postgres
         run: cargo test -p backend --test migration_tests
+
+      - name: Verify migrations roll back and re-apply cleanly
+        run: |
+          sqlx migrate run --source backend/migrations
+          sqlx migrate revert --source backend/migrations --all
+          sqlx migrate run --source backend/migrations

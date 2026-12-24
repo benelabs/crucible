@@ -40,44 +40,11 @@ async fn setup_test_db() -> sqlx::PgPool {
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost/crucible_test".to_string());
 
-    let pool = PgPoolOptions::new()
+    PgPoolOptions::new()
         .max_connections(5)
         .connect(&database_url)
         .await
-        .expect("Failed to connect to test database");
-
-    // Create test tables
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS contracts (
-            id SERIAL PRIMARY KEY,
-            contract_id VARCHAR(255) UNIQUE NOT NULL,
-            created_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(&pool)
-    .await
-    .ok();
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS transactions (
-            id SERIAL PRIMARY KEY,
-            transaction_hash VARCHAR(255) UNIQUE NOT NULL,
-            contract_id VARCHAR(255) NOT NULL,
-            status VARCHAR(50) NOT NULL,
-            processing_time_ms DOUBLE PRECISION,
-            gas_cost DOUBLE PRECISION,
-            created_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(&pool)
-    .await
-    .ok();
-
-    pool
+        .expect("Failed to connect to test database")
 }
 
 async fn setup_test_redis() -> RedisClient {

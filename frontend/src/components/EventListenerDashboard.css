@@ -436,3 +436,28 @@
     grid-column: 2;
   }
 }
+
+.event-filter-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.event-filter-select select {
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+}
+
+.event-feed__dropped {
+  margin: 0 0 0.5rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid #f59e0b;
+  color: #fbbf24;
+  font-size: 0.85rem;
+}

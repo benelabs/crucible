@@ -204,27 +204,6 @@ pub struct AppState {
 // Database helpers
 // ---------------------------------------------------------------------------
 
-/// Ensure the `backups` table exists.
-pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS backups (
-            id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            status        TEXT NOT NULL DEFAULT 'pending',
-            file_path     TEXT,
-            size_bytes    BIGINT,
-            error_message TEXT,
-            created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-            updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-        )
-        "#,
-    )
-    .execute(pool)
-    .await?;
-
-    Ok(())
-}
-
 /// Insert a new backup record in `pending` status and return it.
 pub async fn create_backup_row(pool: &PgPool) -> Result<BackupRecord, sqlx::Error> {
     sqlx::query_as::<_, BackupRecord>(
@@ -663,8 +642,6 @@ async fn main() -> anyhow::Result<()> {
         .connect(&config.database_url)
         .await?;
 
-    run_migrations(&db).await?;
-
     let redis = redis::Client::open(config.redis_url.as_str())?;
 
     let state = AppState {
@@ -854,7 +831,7 @@ mod tests {
 
     #[test]
     fn test_encrypt_backup_stream_aes256() {
-        let raw = b"CREATE TABLE test (id INT);";
+        let raw = b"backup payload";
         let key = [7u8; 32];
         let encrypted = encrypt_backup_stream_aes256(raw, &key);
         assert!(encrypted.starts_with(b"AES256GCM_ENCRYPTED_v1:"));

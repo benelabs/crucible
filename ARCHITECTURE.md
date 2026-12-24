@@ -144,7 +144,7 @@ Axum HTTP Server (async/await)
     ├→ API Routes: /api/v1/*, /health/*, /metrics
     ├→ Error Handling: Structured AppError responses
     └→ Database & Cache Layers
-        ├→ PostgreSQL (via SQLx, compile-time checked)
+        ├→ PostgreSQL (via SQLx, runtime-checked queries)
         ├→ Redis (via redis-rs)
         └→ Worker Queue (via Apalis)
 ```
@@ -167,7 +167,7 @@ Axum HTTP Server (async/await)
 **Dependencies:**
 - `axum` — Web framework
 - `tokio` — Async runtime
-- `sqlx` — PostgreSQL driver (compile-time checked queries)
+- `sqlx` — PostgreSQL driver (runtime-checked queries; see backend/README.md "SQLx strategy")
 - `redis` — Caching and job queue
 - `soroban-sdk` — For contract type definitions and serialization
 - `tracing` + `opentelemetry` — Observability

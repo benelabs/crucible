@@ -1,0 +1,5 @@
+error: `contract` must be a type path, e.g. `contract = MyContract`
+ --> tests/ui/fail-derive-fixture-client-invalid.rs:7:34
+  |
+7 |     #[contract_client(contract = 123)]
+  |                                  ^^^

@@ -108,3 +108,97 @@ describe('DeveloperOnboardingTutorial', () => {
     expect(step1.className).toContain('completed');
   });
 });
+
+describe('DeveloperOnboardingTutorial persistence', () => {
+  const STORAGE_KEY = 'crucible.onboarding.progress';
+
+  it('restores the current step after a reload', () => {
+    const first = render(<DeveloperOnboardingTutorial />);
+    fireEvent.click(screen.getByText(/Next/i));
+    fireEvent.click(screen.getByText(/Next/i));
+    expect(screen.getByTestId('step-gas')).toHaveClass('active');
+    first.unmount();
+
+    render(<DeveloperOnboardingTutorial />);
+
+    expect(screen.getByTestId('step-gas')).toHaveClass('active');
+    expect(screen.getByTestId('step-welcome')).toHaveClass('completed');
+    expect(screen.getByText(/Deploying and invoking contracts requires fees/i)).toBeInTheDocument();
+  });
+
+  it('writes a versioned record to localStorage', () => {
+    render(<DeveloperOnboardingTutorial />);
+    fireEvent.click(screen.getByText(/Next/i));
+
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+    expect(stored).toEqual({
+      version: 1,
+      data: { activeStepIndex: 1, completedSteps: ['welcome'] },
+    });
+  });
+
+  it('falls back to step one when the stored JSON is corrupt', () => {
+    localStorage.setItem(STORAGE_KEY, '{not valid json');
+    render(<DeveloperOnboardingTutorial />);
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+    expect(screen.getByTestId('step-welcome')).not.toHaveClass('completed');
+  });
+
+  it('falls back to step one when the stored version does not match', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 99, data: { activeStepIndex: 2, completedSteps: ['welcome'] } }));
+    render(<DeveloperOnboardingTutorial />);
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+    expect(screen.getByTestId('step-compiler')).not.toHaveClass('completed');
+  });
+
+  it('falls back to step one when the stored payload fails validation', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, data: { activeStepIndex: 42, completedSteps: [] } }));
+    render(<DeveloperOnboardingTutorial />);
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+  });
+
+  it('falls back to step one when completed step ids are unknown', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, data: { activeStepIndex: 1, completedSteps: ['bogus'] } }));
+    render(<DeveloperOnboardingTutorial />);
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+  });
+
+  it('asks for confirmation before restarting and keeps progress on cancel', () => {
+    render(<DeveloperOnboardingTutorial />);
+    fireEvent.click(screen.getByText(/Next/i));
+    fireEvent.click(screen.getByTestId('restart-tutorial'));
+
+    expect(screen.getByTestId('restart-confirm')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('restart-confirm-no'));
+
+    expect(screen.queryByTestId('restart-confirm')).not.toBeInTheDocument();
+    expect(screen.getByTestId('step-compiler')).toHaveClass('active');
+    expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+  });
+
+  it('reset returns to step one and clears the persisted record', () => {
+    render(<DeveloperOnboardingTutorial />);
+    fireEvent.click(screen.getByText(/Next/i));
+    fireEvent.click(screen.getByText(/Next/i));
+    expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId('restart-tutorial'));
+    fireEvent.click(screen.getByTestId('restart-confirm-yes'));
+
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+    expect(screen.getByTestId('step-welcome')).not.toHaveClass('completed');
+    expect(screen.getByTestId('step-compiler')).not.toHaveClass('completed');
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('a reset is not undone by a reload', () => {
+    const first = render(<DeveloperOnboardingTutorial />);
+    fireEvent.click(screen.getByText(/Next/i));
+    fireEvent.click(screen.getByTestId('restart-tutorial'));
+    fireEvent.click(screen.getByTestId('restart-confirm-yes'));
+    first.unmount();
+
+    render(<DeveloperOnboardingTutorial />);
+    expect(screen.getByTestId('step-welcome')).toHaveClass('active');
+  });
+});

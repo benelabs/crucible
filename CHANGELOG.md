@@ -1,3 +1,9 @@
+## [1.46.0](https://github.com/benelabs/crucible/compare/v1.45.0...v1.46.0) (2026-12-24)
+
+### Features
+
+* **frontend:** tablist nav, lazy tabs, typed state ([#1595](https://github.com/benelabs/crucible/issues/1595)) ([5ebbd7b](https://github.com/benelabs/crucible/commit/5ebbd7b371047d0c1ce8b33d26bd25382ecee56d))
+
 ## [1.45.0](https://github.com/benelabs/crucible/compare/v1.44.2...v1.45.0) (2026-12-23)
 
 ### Features

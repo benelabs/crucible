@@ -236,18 +236,15 @@ function App() {
     compileAbort.current = controller;
     setCompile({ kind: 'loading' });
     try {
-      const response = await fetch('http://localhost:3000/api/v1/contracts/compile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectName: compileProjName, sourceCode: compileCode })
-      });
-      const data = await response.json();
+      const data = await compileContract({ projectName: compileProjName, sourceCode: compileCode });
       if (data.status === 'success') {
         setCompileResult(data.data as CompileResult);
       } else {
-        setCompileResult({ status: 'failed', logs: data.error || 'Server compilation error' });
+        setCompileResult({ status: 'failed', logs: 'Server compilation error' });
       }
     } catch (e) {
+      const msg = e instanceof ApiError ? `API error ${e.status}` : e instanceof Error ? e.message : 'Connection error';
+      setCompileResult({ status: 'failed', logs: msg });
       const message = e instanceof Error ? e.message : String(e);
       setCompileResult({ status: 'failed', logs: `Connection error: ${message}` });
     } finally {
@@ -271,12 +268,7 @@ function App() {
     analyzeAbort.current = controller;
     setAnalyze({ kind: 'loading' });
     try {
-      const response = await fetch('http://localhost:3000/api/v1/contracts/analyze-dependencies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cargoToml })
-      });
-      const data = await response.json();
+      const data = await analyzeDependencies({ cargoToml });
       if (data.status === 'success') {
         setAnalyzeResult(data.data as AnalyzeResult);
       } else {
@@ -334,7 +326,7 @@ function App() {
     <div className="app-container">
       <header className="app-header">
         <div className="header-brand">
-          <h1>{t('app.title', 'Crucible')} Developer Portal</h1>
+          <h1>{t('app.title', { defaultValue: 'Crucible' })} Developer Portal</h1>
           <div className="header-badge">Soroban Toolchain</div>
           <DemoModeBanner />
           <LanguageSwitcher />

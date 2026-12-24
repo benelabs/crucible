@@ -4,7 +4,11 @@ port = 3000
 max_connections = 100
 
 [database]
-url = "postgres://crucible:crucible_secret@localhost:5432/crucible_db"
+# No hard-coded credential here: this file is embedded into every build via
+# `include_str!` (see config/mod.rs), so a real-looking connection string
+# here would ship inside the compiled binary. Set APP_DATABASE__URL instead
+# (docker-compose.yml does this for the `app` service; see .env.example for
+# the equivalent when running the server directly on the host).
 max_connections = 5
 min_connections = 1
 connect_timeout_secs = 5
@@ -19,6 +23,7 @@ allowed_origins = ["*"]
 
 [observability]
 log_level = "debug"
+tracing_endpoint = "http://localhost:4318/v1/traces"
 enable_metrics = false
 
 [sandbox]

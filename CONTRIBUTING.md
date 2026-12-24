@@ -5,7 +5,7 @@
 - **Rust** — Install via [rustup](https://rustup.rs). The workspace uses the stable toolchain.
 - **Stellar / Soroban** — The crucible crate depends on `soroban-sdk`. Ensure the `wasm32-unknown-unknown` target is installed: `rustup target add wasm32-unknown-unknown`
 - **Backend** — The `backend` crate uses `sqlx` with PostgreSQL. Set `DATABASE_URL` in `backend/.env` before running migrations.
-- **Node.js (optional)** — The frontend uses `npm` for dependency management and tests.
+- **Node.js (optional)** — The frontend uses `npm` for dependency management and tests. `npm` is the only supported package manager for `frontend/` — install with `npm ci`, and commit changes to `frontend/package-lock.json` only. Do not add or commit a `bun.lock`, `yarn.lock`, or `pnpm-lock.yaml`; a stray lockfile from another tool creates ambiguity about which dependency graph is authoritative and can produce different installs in CI vs. locally.
 
 ## Getting Started
 git clone https://github.com/benelabs/crucible.git
@@ -56,7 +56,25 @@ cargo test -p backend --all-features
 ```
 
 The backend uses runtime-checked SQLx queries, so the offline check passes from
-a clean checkout. Compile-time query macros require a committed `.sqlx` cache.
+a clean checkout today, with no `.sqlx` directory committed anywhere in the repo.
+
+If a future PR introduces a compile-time query macro
+(`sqlx::query!`/`query_as!`/`query_scalar!`), `check-sqlx-strategy.sh` will
+start failing CI until a real cache is committed. That cache can only be
+generated against a live, migrated database — it cannot be hand-written or
+guessed, since it encodes the actual column types Postgres returns. Whoever
+adds the macro must run, locally, against a Postgres instance with
+`backend/migrations` applied:
+
+```sh
+cargo install sqlx-cli --locked --no-default-features --features postgres,rustls
+DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> \
+  cargo sqlx prepare --workspace -- -p backend
+```
+
+and commit the resulting `.sqlx/` directory. Do not commit a hand-written or
+placeholder `.sqlx` cache — an incorrect cache is worse than none, since CI
+would treat it as verified when it was never checked against a real schema.
 
 ## Benchmarks
 
@@ -104,6 +122,40 @@ fn bench_mock_env_builder(c: &mut Criterion) {
 criterion_group!(benches, bench_mock_env_builder);
 criterion_main!(benches);
 ```
+
+## Frontend
+
+The dashboard lives in `frontend/` (Vite + React + TypeScript). Use Node 22, which is pinned in `frontend/.nvmrc`.
+
+```sh
+cd frontend
+npm ci --legacy-peer-deps   # the flag is needed: i18next has an optional typescript@^5 peer
+npm run lint
+npx vitest run --coverage   # thresholds are set in frontend/vite.config.ts
+npx vite build              # `npm run build` also runs `tsc -b`, which currently fails on main
+```
+
+`Frontend Checks` (`.github/workflows/frontend-checks.yml`) runs `frontend / check` (lint, unit tests with coverage, build) and `frontend / e2e` on pull requests that touch `frontend/**`. Failed e2e runs upload Playwright traces, screenshots and the HTML report as the `playwright-failure-artifacts` artifact.
+
+To make these required, add `frontend / check` and `frontend / e2e` as required status checks for `main` in the branch protection settings.
+
+### End-to-end tests
+
+The specs in `frontend/e2e/` run in Chromium against `vite preview`. Backend responses come from `frontend/e2e/mockBackend.ts`, which answers `http://localhost:3000` requests inside the browser, so no API server is needed.
+
+```sh
+cd frontend
+npx vite build
+npx playwright install chromium          # or set PLAYWRIGHT_CHROME_PATH to an installed Chrome
+npm run test:e2e -- --project=chromium
+npx playwright show-report               # after a failure
+```
+
+To add a flow, mock the endpoint it calls with `mockBackend(page)` and `backend.reply(PATH, { status, body })`, then drive the UI in `e2e/app.spec.ts`. Keep specs few and focused on the user-visible outcome.
+
+### Block explorer behaviour
+
+`BlockExplorer3D` shows a list of blocks instead of the canvas when WebGL is unavailable. When `prefers-reduced-motion: reduce` is set, the block animation is paused and the rotate control is disabled; zoom and selection still work. The render loop stops on unmount and while the tab is hidden.
 
 ## Workspace Structure
 
@@ -159,6 +211,54 @@ Use this checklist end-to-end:
 - [ ] Update the Examples table in root `README.md` with links to `examples/my-example/src/lib.rs` and `examples/my-example/src/test.rs`
 - [ ] Run `cargo fmt --all`, `cargo clippy --workspace -- -D warnings`, and `cargo test --workspace --all-features`
 - [ ] Request review from at least one maintainer before merge
+
+## Issue Triage
+
+Maintainers and triagers keep the issue tracker useful by assigning labels, priorities, and statuses promptly. This section documents that process.
+
+### Label assignment
+
+Every open issue should carry at least one label from each relevant category:
+
+| Category | Labels |
+|----------|--------|
+| **Area** | `area: backend`, `area: frontend`, `area: contracts`, `area: docs`, `area: infra` |
+| **Type** | `type: bug`, `type: feature`, `type: chore`, `type: question` |
+| **Priority** | `priority: P0` (critical), `priority: P1` (high), `priority: P2` (medium), `priority: P3` (low) |
+| **Status** | `status: needs-triage`, `status: confirmed`, `status: in-progress`, `status: blocked`, `status: wont-fix` |
+
+New issues land with `status: needs-triage` automatically. A triager reviews the issue, reproduces or confirms it, and swaps that label for `status: confirmed` (or `status: wont-fix` with a brief explanation if the issue is out of scope).
+
+### Priority setting
+
+Use this rubric when deciding priority:
+
+- **P0** — Production is broken or data is at risk; requires immediate action.
+- **P1** — Major functionality is degraded with no workaround; fix in the current cycle.
+- **P2** — Important issue with a viable workaround; fix in the next planned cycle.
+- **P3** — Nice-to-have improvement; schedule when capacity allows.
+
+### Status transitions
+
+```
+needs-triage → confirmed → in-progress → (closed / merged)
+             ↘ wont-fix
+             ↘ blocked  (waiting on external dependency or decision)
+```
+
+1. **needs-triage** — Default state for new issues. A triager must review within 48 hours for P0/P1 and within one week for P2/P3.
+2. **confirmed** — The issue is reproducible and in scope. It is ready for someone to pick up.
+3. **in-progress** — A contributor has opened a linked PR or stated they are actively working on it. Add the PR link in a comment.
+4. **blocked** — Progress requires an external dependency, a decision, or input from another team. Add a comment explaining what is needed.
+5. **wont-fix** — The issue is out of scope, a duplicate, or intentional behaviour. Add a closing comment explaining the decision.
+
+### Closing stale issues
+
+Issues with no activity for 60 days are automatically marked `stale` by the bot. A triager may close stale issues or reset the timer by adding a comment if the issue is still relevant.
+
+### Escalating urgent issues
+
+For P0 issues, ping `@benelabs/maintainers` directly in the issue. Do not wait for the weekly triage rotation.
 
 ## Pull Request Process
 

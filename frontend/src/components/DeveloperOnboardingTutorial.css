@@ -251,3 +251,24 @@
 .btn-complete:hover {
   box-shadow: 0 4px 15px rgba(16, 185, 129, 0.35);
 }
+
+.tutorial-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.tutorial-restart-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
+.tutorial-restart-confirm p {
+  margin: 0;
+  width: 100%;
+}

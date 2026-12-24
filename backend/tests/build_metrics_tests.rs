@@ -33,31 +33,8 @@ async fn setup_test_redis() -> RedisClient {
     RedisClient::open(redis_url).expect("Failed to create Redis client")
 }
 
-async fn run_migrations(pool: &PgPool) {
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS build_metrics (
-            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            project_name TEXT NOT NULL,
-            build_id TEXT NOT NULL,
-            build_status TEXT NOT NULL,
-            compilation_time_ms BIGINT NOT NULL,
-            dependency_count INTEGER NOT NULL,
-            cache_hit_rate DECIMAL(5,2),
-            cpu_usage DECIMAL(5,2),
-            memory_usage_mb BIGINT,
-            build_timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-        )
-        "#,
-    )
-    .execute(pool)
-    .await
-    .expect("Failed to create build_metrics table");
-}
-
 async fn cleanup_test_db(pool: &PgPool) {
-    sqlx::query("DROP TABLE IF EXISTS build_metrics")
+    sqlx::query("DELETE FROM build_metrics")
         .execute(pool)
         .await
         .ok();
@@ -68,7 +45,6 @@ async fn test_record_and_retrieve_build_metrics() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis);
 
@@ -107,7 +83,6 @@ async fn test_get_project_summary() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis);
 
@@ -152,7 +127,6 @@ async fn test_redis_caching() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis.clone());
 
@@ -194,7 +168,6 @@ async fn test_delete_project_metrics() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis);
 
@@ -244,7 +217,6 @@ async fn test_get_recent_metrics() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis);
 
@@ -278,7 +250,6 @@ async fn test_build_status_variations() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis);
 
@@ -325,7 +296,6 @@ async fn test_cache_invalidation_on_update() {
     let _guard = TEST_LOCK.lock().await;
     let pool = setup_test_db().await;
     let redis = setup_test_redis().await;
-    run_migrations(&pool).await;
 
     let service = BuildMetricsService::new(pool.clone(), redis.clone());
 

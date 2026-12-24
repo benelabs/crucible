@@ -14,6 +14,7 @@ use config::{
 };
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
+use url::Url;
 
 pub mod cors;
 pub mod database;
@@ -206,13 +207,32 @@ impl AppConfig {
             errors.push("Redis pool_size must be greater than 0.".to_string());
         }
 
-        // Validate CORS configuration invariants across all environments (Issue #1246)
-        if let Err(cors_err) = self.cors.validate() {
-            errors.push(cors_err);
+        if self.server.request_timeout_ms == 0 {
+            errors.push("Server request_timeout_ms must be greater than 0.".to_string());
         }
 
-        // Sandbox limits must be usable before any request reaches the service.
-        errors.extend(self.sandbox.validate());
+        if self.server.max_connections == 0 {
+            errors.push("Server max_connections must be greater than 0.".to_string());
+        }
+
+        if self.server.max_body_size == 0 {
+            errors.push("Server max_body_size must be greater than 0.".to_string());
+        }
+
+        match self.observability.tracing_endpoint.as_deref() {
+            None | Some("") => errors.push(
+                "observability.tracing_endpoint is required; set \
+                 APP_OBSERVABILITY__TRACING_ENDPOINT to an OTLP HTTP endpoint."
+                    .to_string(),
+            ),
+            Some(endpoint) => match Url::parse(endpoint) {
+                Ok(url) if matches!(url.scheme(), "http" | "https") && url.host().is_some() => {}
+                _ => errors.push(
+                    "observability.tracing_endpoint must be a valid HTTP(S) URL with a host."
+                        .to_string(),
+                ),
+            },
+        }
 
         if env == Environment::Production || env == Environment::Staging {
             if self.cors.allowed_origins.is_empty() {

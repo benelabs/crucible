@@ -10,6 +10,7 @@ pub mod executor;
 pub mod health;
 pub mod ingestion;
 pub mod job_history;
+pub mod jobs;
 pub mod priority;
 pub mod progress;
 pub mod retry;
@@ -24,10 +25,13 @@ pub use progress::JobProgressTracker;
 pub use scheduler::{JobContext, JobDefinition, JobHandler, Scheduler, SchedulerHandle};
 pub use webhook::WebhookDispatcherWorker;
 
+use futures_util::FutureExt;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tokio::task::JoinHandle;
+use tracing::{error, info, warn};
 
 /// Graceful shutdown coordinator for background workers.
 #[derive(Clone)]
@@ -77,22 +81,90 @@ impl ShutdownCoordinator {
         let _ = self.shutdown_tx.send(true);
 
         let mut tasks = self.active_tasks.lock().await;
-        let futures = tasks.drain(..).map(|handle| async move {
-            let _ = handle.await;
-        });
+        let mut tasks = tasks.drain(..).collect::<Vec<_>>();
 
         info!(
             "Waiting for active jobs to complete (grace period: {:?})...",
             grace_period
         );
-        let wait_all = futures_util::future::join_all(futures);
-
-        if tokio::time::timeout(grace_period, wait_all).await.is_err() {
-            warn!("Grace period exceeded. Some tasks did not finish in time.");
-        } else {
-            info!("All registered tasks completed successfully.");
+        match tokio::time::timeout(
+            grace_period,
+            futures_util::future::join_all(tasks.iter_mut()),
+        )
+        .await
+        {
+            Ok(results) => {
+                log_task_results(results);
+                info!("All registered tasks completed.");
+            }
+            Err(_) => {
+                warn!("Grace period exceeded. Aborting remaining background tasks.");
+                for task in &tasks {
+                    task.abort();
+                }
+                log_task_results(futures_util::future::join_all(tasks.iter_mut()).await);
+            }
         }
     }
+}
+
+fn log_task_results(results: Vec<Result<(), tokio::task::JoinError>>) {
+    for result in results {
+        if let Err(error) = result {
+            if error.is_panic() {
+                error!(error = %error, "Background task panicked");
+            } else if !error.is_cancelled() {
+                error!(error = %error, "Background task failed to join");
+            }
+        }
+    }
+}
+
+/// Run a background task repeatedly, restarting completed or failed runs with capped backoff.
+pub fn spawn_supervised<F, Fut, E>(
+    task_name: &'static str,
+    mut shutdown: watch::Receiver<bool>,
+    mut task_factory: F,
+) -> JoinHandle<()>
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), E>> + Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+
+            let result = tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                result = AssertUnwindSafe(async { task_factory().await }).catch_unwind() => result,
+            };
+
+            match result {
+                Ok(Ok(())) => warn!(
+                    task = task_name,
+                    "Background task exited unexpectedly; restarting"
+                ),
+                Ok(Err(error)) => error!(
+                    task = task_name,
+                    error = %error,
+                    "Background task failed; restarting"
+                ),
+                Err(_) => error!(task = task_name, "Background task panicked; restarting"),
+            }
+
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+    })
 }
 
 /// Helper function to wait for standard termination signals (SIGINT / SIGTERM).

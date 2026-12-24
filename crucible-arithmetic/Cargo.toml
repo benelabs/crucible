@@ -1,0 +1,9 @@
+[package]
+name = "crucible-arithmetic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Panic-safe checked arithmetic helpers for Crucible contract examples"
+
+[lib]
+path = "src/lib.rs"

@@ -9,6 +9,7 @@ members = [
     "contracts/governance",
     "contracts/insurance",
     "crucible-macros",
+    "crucible-arithmetic",
     "examples/counter",
     "examples/token",
     "examples/vesting",
@@ -42,6 +43,12 @@ members = [
     "examples/vault",
     "examples/yield-vault",
     "examples/access-controlled-treasury",
+    "examples/upgradeable-contract",
+    "examples/contract-factory",
+    "examples/multisig-wallet",
+    "examples/storage-rent-optimization",
+    "examples/event-indexed-query",
+    "examples/rate-limited-faucet",
 ]
 exclude = [
     "contracts/supply_chain",
@@ -49,7 +56,7 @@ exclude = [
 resolver = "2"
 
 [workspace.package]
-version = "1.37.4"
+version = "1.49.0"
 edition = "2021"
 rust-version = "1.91.0"
 license = "MIT"
@@ -67,4 +74,4 @@ overflow-checks = true
 
 [workspace.dependencies]
 soroban-sdk = { version = "28", features = ["testutils"] }
-crucible-macros = { path = "crucible-macros", version = "1.16.0" }
+crucible-macros = { path = "crucible-macros", version = "1.44.0" }

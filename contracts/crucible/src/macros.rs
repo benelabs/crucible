@@ -3,6 +3,7 @@
 //! These macros provide ergonomic assertions for common test patterns:
 //! - `assert_reverts!` — assert a contract call panics (reverts)
 //! - `assert_emitted!` — assert a specific event was emitted
+//! - `assert_emitted_with_topics!` — assert an event with an exact topic sequence was emitted
 //! - `assert_not_emitted!` — assert no events were emitted
 //! - `assert_approx_eq!` — assert two numeric values are within a tolerance
 
@@ -270,6 +271,59 @@ macro_rules! assert_emitted {
     }};
 }
 
+/// Asserts that an event was emitted with an exact topic sequence.
+///
+/// Unlike [`assert_emitted!`], this macro requires every topic to match and
+/// requires the event to have no additional topics. This is useful when an
+/// event includes a topic hash that distinguishes it from other events.
+///
+/// # Example
+///
+/// ```ignore
+/// assert_emitted_with_topics!(
+///     env,
+///     contract: contract_id,
+///     topics: (symbol_short!("transfer"), topic_hash),
+///     data: 100_i128
+/// );
+/// ```
+#[macro_export]
+macro_rules! assert_emitted_with_topics {
+    (@assert $env:expr, $contract:expr, $topics:expr, $data:expr) => {{
+        use $crate::assertions::AsEnv as _;
+        use soroban_sdk::IntoVal as _;
+        let __env = $env.as_env();
+        let __want_contract: Option<soroban_sdk::Address> = $contract;
+        let __want_topics: soroban_sdk::Vec<soroban_sdk::Val> = ($topics).into_val(__env);
+        let __want_data: Option<soroban_sdk::Val> =
+            ($data).map(|data| data.into_val(__env));
+        $crate::assertions::assert_emitted_event_with_topics(
+            __env,
+            __want_contract.as_ref(),
+            __want_topics,
+            __want_data,
+        );
+    }};
+
+    ($env:expr, contract: $contract:expr, topics: $topics:expr, data: $data:expr) => {
+        $crate::assert_emitted_with_topics!(
+            @assert $env,
+            Some(($contract).clone()),
+            $topics,
+            Some($data)
+        )
+    };
+    ($env:expr, topics: $topics:expr, data: $data:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, None, $topics, Some($data))
+    };
+    ($env:expr, contract: $contract:expr, topics: $topics:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, Some(($contract).clone()), $topics, None)
+    };
+    ($env:expr, topics: $topics:expr) => {
+        $crate::assert_emitted_with_topics!(@assert $env, None, $topics, None)
+    };
+}
+
 /// Asserts that an event matching the given topic pattern (with wildcard support via the `_` symbol)
 /// and optional data payload was emitted by the contract.
 ///
@@ -354,68 +408,158 @@ macro_rules! assert_not_emitted {
 /// crate::assert_approx_eq!(100_i128, 101_i128, 1_i128);
 /// crate::assert_approx_eq!(10.0_f64, 10.01_f64, 0.02_f64);
 /// ```
+///
+/// NaN values and non-finite tolerances are rejected. Equal infinities are
+/// considered equal; an infinity cannot be approximately equal to a different
+/// value.
+#[doc(hidden)]
+pub trait ApproxEqValue: Copy + PartialOrd + core::fmt::Debug {
+    fn is_nan(value: Self) -> bool;
+    fn is_valid_tolerance(tolerance: Self) -> bool;
+    fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self>;
+}
+
+macro_rules! impl_signed_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(_: Self) -> bool {
+                    false
+                }
+
+                fn is_valid_tolerance(tolerance: Self) -> bool {
+                    tolerance >= 0
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual >= expected {
+                        actual.checked_sub(expected)
+                    } else {
+                        expected.checked_sub(actual)
+                    }
+                }
+            }
+        )+
+    };
+}
+
+macro_rules! impl_unsigned_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(_: Self) -> bool {
+                    false
+                }
+
+                fn is_valid_tolerance(_: Self) -> bool {
+                    true
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual >= expected {
+                        actual.checked_sub(expected)
+                    } else {
+                        expected.checked_sub(actual)
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_signed_approx_eq!(i8, i16, i32, i64, i128, isize);
+impl_unsigned_approx_eq!(u8, u16, u32, u64, u128, usize);
+
+macro_rules! impl_float_approx_eq {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl ApproxEqValue for $ty {
+                fn is_nan(value: Self) -> bool {
+                    value.is_nan()
+                }
+
+                fn is_valid_tolerance(tolerance: Self) -> bool {
+                    tolerance.is_finite() && tolerance >= 0.0
+                }
+
+                fn checked_abs_diff(actual: Self, expected: Self) -> Option<Self> {
+                    if actual == expected {
+                        Some(0.0)
+                    } else if actual.is_finite() && expected.is_finite() {
+                        Some((actual - expected).abs())
+                    } else {
+                        None
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_float_approx_eq!(f32, f64);
+
+#[doc(hidden)]
+pub fn assert_approx_eq_impl<T: ApproxEqValue>(
+    actual: T,
+    expected: T,
+    tolerance: T,
+    message: Option<&str>,
+) {
+    let message = message.unwrap_or("assert_approx_eq! failed");
+    assert!(
+        !T::is_nan(actual) && !T::is_nan(expected) && !T::is_nan(tolerance),
+        "{}: NaN is not a valid input.\n\
+         \n\
+         actual    = {:?}\n\
+         expected  = {:?}\n\
+         tolerance = {:?}",
+        message,
+        actual,
+        expected,
+        tolerance,
+    );
+    assert!(
+        T::is_valid_tolerance(tolerance),
+        "{}: tolerance must be non-negative and finite.\n\
+         \n\
+         actual    = {:?}\n\
+         expected  = {:?}\n\
+         tolerance = {:?}",
+        message,
+        actual,
+        expected,
+        tolerance,
+    );
+
+    let difference = T::checked_abs_diff(actual, expected);
+    assert!(
+        matches!(difference, Some(value) if value <= tolerance),
+        "{}: difference {:?} exceeds tolerance {:?}.\n\
+         \n\
+         actual   = {:?}\n\
+         expected = {:?}",
+        message,
+        difference,
+        tolerance,
+        actual,
+        expected,
+    );
+}
+
 #[macro_export]
 macro_rules! assert_approx_eq {
     ($actual:expr, $expected:expr, $tolerance:expr, $msg:literal) => {{
         let __actual = $actual;
         let __expected = $expected;
         let __tolerance = $tolerance;
-        let __diff = if __actual >= __expected {
-            __actual - __expected
-        } else {
-            __expected - __actual
-        };
-        assert!(
-            __tolerance >= __tolerance - __tolerance,
-            "{}: tolerance must be non-negative",
-            $msg,
-        );
-        assert!(
-            __diff <= __tolerance,
-            "{}: difference {:?} exceeds tolerance {:?}",
-            $msg,
-            __diff,
-            __tolerance,
-        );
+        $crate::macros::assert_approx_eq_impl(__actual, __expected, __tolerance, Some($msg));
     }};
     ($actual:expr, $expected:expr, $tolerance:expr) => {{
         let __actual = $actual;
         let __expected = $expected;
         let __tolerance = $tolerance;
-        let __zero = __tolerance - __tolerance;
-
-        assert!(
-            __tolerance >= __zero,
-            "assert_approx_eq! failed: tolerance must be non-negative.\n\
-             \n\
-             actual    = {:?}\n\
-             expected  = {:?}\n\
-             tolerance = {:?}",
-            __actual,
-            __expected,
-            __tolerance,
-        );
-
-        let __diff = if __actual >= __expected {
-            __actual - __expected
-        } else {
-            __expected - __actual
-        };
-
-        assert!(
-            __diff <= __tolerance,
-            "assert_approx_eq! failed: difference exceeds tolerance.\n\
-             \n\
-             actual     = {:?}\n\
-             expected   = {:?}\n\
-             difference = {:?}\n\
-             tolerance  = {:?}",
-            __actual,
-            __expected,
-             __diff,
-             __tolerance,
-         );
-     }};
+        $crate::macros::assert_approx_eq_impl(__actual, __expected, __tolerance, None);
+    }};
 }
 
 /// Asserts that a storage entry does not exceed a configured byte threshold.
@@ -621,7 +765,7 @@ macro_rules! assert_auth_tree {
 #[cfg(test)]
 mod tests {
     use crate::env::MockEnv;
-    use soroban_sdk::{contract, contractimpl, symbol_short, Env};
+    use soroban_sdk::{contract, contractimpl, symbol_short, BytesN, Env};
 
     // A minimal contract that publishes two events in one call.
     #[contract]
@@ -633,6 +777,11 @@ mod tests {
         pub fn fire_two(env: Env) {
             env.events().publish((symbol_short!("first"),), 1_u32);
             env.events().publish((symbol_short!("second"),), 2_u32);
+        }
+
+        pub fn emit_hashed_topic(env: Env, topic_hash: BytesN<32>) {
+            env.events()
+                .publish((symbol_short!("transfer"), topic_hash), 100_i128);
         }
     }
 
@@ -652,10 +801,67 @@ mod tests {
     }
 
     #[test]
-    fn test_assert_approx_eq_passes_within_tolerance() {
-        crate::assert_approx_eq!(1_000_000_i128, 1_000_003_i128, 5_i128);
-        crate::assert_approx_eq!(1_000_003_i128, 1_000_000_i128, 5_i128);
-        crate::assert_approx_eq!(42_u64, 42_u64, 0_u64);
+    fn test_assert_emitted_with_topics_matches_topic_hash_and_data() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let topic_hash = BytesN::from_array(env.inner(), &[7; 32]);
+
+        client.emit_hashed_topic(&topic_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"), topic_hash),
+            data: 100_i128
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no event matched the exact topics")]
+    fn test_assert_emitted_with_topics_rejects_prefix_only_match() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let topic_hash = BytesN::from_array(env.inner(), &[7; 32]);
+
+        client.emit_hashed_topic(&topic_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"),)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no event matched the exact topics")]
+    fn test_assert_emitted_with_topics_rejects_different_topic_hash() {
+        let env = MockEnv::builder()
+            .with_contract::<MultiEventContract>()
+            .build();
+        let id = env.contract_id::<MultiEventContract>();
+        let client = MultiEventContractClient::new(env.inner(), &id);
+        let emitted_hash = BytesN::from_array(env.inner(), &[7; 32]);
+        let other_hash = BytesN::from_array(env.inner(), &[8; 32]);
+
+        client.emit_hashed_topic(&emitted_hash);
+
+        crate::assert_emitted_with_topics!(
+            env,
+            contract: id,
+            topics: (symbol_short!("transfer"), other_hash)
+        );
+    }
+
+    #[test]
+    fn test_assert_approx_eq_accepts_values_within_tolerance() {
+        crate::assert_approx_eq!(100_i128, 102_i128, 2_i128);
+        crate::assert_approx_eq!(10.0_f64, 10.01_f64, 0.02_f64);
     }
 
     #[test]
@@ -668,5 +874,60 @@ mod tests {
     #[should_panic(expected = "fee split rounding")]
     fn test_assert_approx_eq_includes_custom_message() {
         crate::assert_approx_eq!(100_i128, 200_i128, 1_i128, "fee split rounding");
+    }
+
+    #[test]
+    fn test_assert_approx_eq_handles_signed_integer_boundaries() {
+        crate::assert_approx_eq!(i64::MIN, i64::MIN, 0_i64);
+        crate::assert_approx_eq!(i64::MIN + 1, i64::MIN, 1_i64);
+        crate::assert_approx_eq!(i64::MAX, i64::MAX - 1, 1_i64);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_difference_beyond_integer_range() {
+        crate::assert_approx_eq!(i64::MIN, i64::MAX, i64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_actual() {
+        crate::assert_approx_eq!(f64::NAN, 1.0_f64, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_expected() {
+        crate::assert_approx_eq!(1.0_f64, f64::NAN, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN is not a valid input")]
+    fn test_assert_approx_eq_rejects_nan_tolerance() {
+        crate::assert_approx_eq!(1.0_f64, 1.0_f64, f64::NAN);
+    }
+
+    #[test]
+    fn test_assert_approx_eq_accepts_equal_infinities() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::INFINITY, 0.0_f64);
+        crate::assert_approx_eq!(f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_unequal_infinities() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::NEG_INFINITY, f64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "difference None exceeds tolerance")]
+    fn test_assert_approx_eq_rejects_infinity_against_finite_value() {
+        crate::assert_approx_eq!(f64::INFINITY, f64::MAX, f64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "tolerance must be non-negative and finite")]
+    fn test_assert_approx_eq_rejects_infinite_tolerance() {
+        crate::assert_approx_eq!(1.0_f64, 1.0_f64, f64::INFINITY);
     }
 }

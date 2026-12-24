@@ -33,6 +33,11 @@ jobs:
           npm ci
           npm run build
 
+      - name: Check initial bundle budget
+        run: |
+          cd frontend
+          npm run check:bundle
+
       - name: Run Lighthouse CI Audit
         run: |
           npm install -g @lhci/cli

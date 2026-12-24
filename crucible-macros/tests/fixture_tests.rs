@@ -43,4 +43,7 @@ fn fixture_ui_tests() {
 
     // --- derive Fixture fail cases ---
     t.compile_fail("tests/ui/fail-derive-fixture-no-env.rs");
+    t.compile_fail("tests/ui/fail-derive-fixture-client-missing.rs");
+    t.compile_fail("tests/ui/fail-derive-fixture-client-invalid.rs");
+    t.compile_fail("tests/ui/fail-derive-fixture-client-malformed.rs");
 }

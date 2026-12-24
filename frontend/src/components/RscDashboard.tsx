@@ -6,24 +6,45 @@ import './MultiChainDashboard.css';
 export const RscDashboard: React.FC = () => {
   const [data, setData] = useState<DashboardServerData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
-    fetchDashboardDataServer().then((serverData) => {
-      if (isMounted) {
-        setData(serverData);
-        setLoading(false);
-      }
-    });
+    setLoading(true);
+    setError(null);
+
+    fetchDashboardDataServer()
+      .then((serverData) => {
+        if (isMounted) {
+          setData(serverData);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (isMounted) {
+          setError(err instanceof Error ? err.message : 'Failed to load dashboard data.');
+          setLoading(false);
+        }
+      });
+
     return () => {
       isMounted = false;
     };
   }, []);
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="rsc-dashboard-loading" data-testid="rsc-loading">
-        <p>Loading Server-Rendered Dashboard Component (RSC)...</p>
+        <p>Loading dashboard…</p>
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="rsc-dashboard-error" data-testid="rsc-error" role="alert">
+        <p>Unable to load dashboard data.</p>
+        {error && <p className="rsc-error-detail">{error}</p>}
       </div>
     );
   }
@@ -31,8 +52,8 @@ export const RscDashboard: React.FC = () => {
   return (
     <div className="rsc-dashboard-container" data-testid="rsc-dashboard">
       <header className="rsc-dashboard-header">
-        <h2>Crucible RSC Dashboard (Server Components)</h2>
-        <span className="rsc-badge">RSC Enabled</span>
+        <h2>Crucible RSC Dashboard</h2>
+        <span className="rsc-badge">Live</span>
       </header>
 
       <div className="rsc-grid">

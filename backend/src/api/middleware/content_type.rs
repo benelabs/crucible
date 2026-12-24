@@ -148,6 +148,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_application_jsonfoo_bypass_attempt() {
+        let app = test_app();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/test")
+            .header("Content-Type", "application/jsonfoo")
+            .body(Body::empty())
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
     async fn rejects_non_json_subtypes_like_json_patch_or_xml() {
         let app = test_app();
         let req_patch = Request::builder()
@@ -270,6 +284,7 @@ mod tests {
     #[test]
     fn test_is_json_content_type_invalid_and_bypass_prevention() {
         // Bypass attempts that a starts_with check would incorrectly accept
+        assert!(!is_json_content_type("application/jsonfoo"));
         assert!(!is_json_content_type("application/json_evil"));
         assert!(!is_json_content_type("application/json5"));
         assert!(!is_json_content_type("application/json-patch+json"));

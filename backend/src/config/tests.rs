@@ -57,6 +57,10 @@ fn test_load_development_config() {
             assert_eq!(config.server.host, "127.0.0.1");
             assert_eq!(config.server.port, 3000);
             assert_eq!(config.observability.log_level, "debug");
+            assert_eq!(
+                config.observability.tracing_endpoint.as_deref(),
+                Some("http://localhost:4318/v1/traces")
+            );
 
             // Check SQLx pool options translation
             let _pool_opts = config.database.to_sqlx_pool_options();
@@ -100,6 +104,111 @@ fn test_production_missing_tls_validation() {
                     assert!(errors
                         .iter()
                         .any(|e| e.contains("TLS configuration is strictly required")));
+                }
+                _ => panic!("Expected ValidationError, got {:?}", err),
+            }
+        },
+    );
+}
+
+#[test]
+fn test_production_requires_tracing_endpoint() {
+    temp_env::with_vars(
+        [
+            (
+                "APP_DATABASE__URL",
+                Some("postgres://user:pass@localhost/db"),
+            ),
+            ("APP_REDIS__URL", Some("redis://localhost:6379")),
+            ("APP_OBSERVABILITY__TRACING_ENDPOINT", None),
+            ("APP_CORS__ALLOWED_ORIGINS__0", Some("https://example.com")),
+        ],
+        || {
+            let err = AppConfig::load(Environment::Production)
+                .expect_err("Production should require an OTLP endpoint");
+
+            match err {
+                crate::config::ConfigError::ValidationError(errors) => assert!(
+                    errors.iter().any(|error| {
+                        error.contains("observability.tracing_endpoint is required")
+                    }),
+                    "Expected tracing endpoint validation error, got: {:?}",
+                    errors
+                ),
+                _ => panic!("Expected ValidationError, got {:?}", err),
+            }
+        },
+    );
+}
+
+#[test]
+fn test_invalid_tracing_endpoint_is_rejected() {
+    temp_env::with_vars(
+        [
+            (
+                "APP_DATABASE__URL",
+                Some("postgres://user:pass@localhost/db"),
+            ),
+            ("APP_REDIS__URL", Some("redis://localhost:6379")),
+        ],
+        || {
+            let mut config =
+                AppConfig::load(Environment::Development).expect("Development config should load");
+            config.observability.tracing_endpoint = Some("ftp://collector.example/traces".into());
+
+            let err = config
+                .validate(Environment::Development)
+                .expect_err("Non-HTTP tracing endpoint should be rejected");
+
+            match err {
+                crate::config::ConfigError::ValidationError(errors) => assert!(
+                    errors
+                        .iter()
+                        .any(|error| { error.contains("must be a valid HTTP(S) URL with a host") }),
+                    "Expected invalid tracing endpoint error, got: {:?}",
+                    errors
+                ),
+                _ => panic!("Expected ValidationError, got {:?}", err),
+            }
+        },
+    );
+}
+
+#[test]
+fn test_server_limits_must_be_positive() {
+    temp_env::with_vars(
+        [
+            (
+                "APP_DATABASE__URL",
+                Some("postgres://user:pass@localhost/db"),
+            ),
+            ("APP_REDIS__URL", Some("redis://localhost:6379")),
+            ("APP_SERVER__REQUEST_TIMEOUT_MS", None),
+            ("APP_SERVER__MAX_CONNECTIONS", None),
+            ("APP_OBSERVABILITY__TRACING_ENDPOINT", None),
+        ],
+        || {
+            let mut config =
+                AppConfig::load(Environment::Development).expect("Development config should load");
+            config.server.request_timeout_ms = 0;
+            config.server.max_connections = 0;
+            config.server.max_body_size = 0;
+
+            let err = config
+                .validate(Environment::Development)
+                .expect_err("Zero server limits should be rejected");
+
+            match err {
+                crate::config::ConfigError::ValidationError(errors) => {
+                    assert!(errors.iter().any(|error| {
+                        error.contains("request_timeout_ms must be greater than 0")
+                    }));
+                    assert!(errors
+                        .iter()
+                        .any(|error| error.contains("max_connections must be greater than 0")));
+                    assert!(errors
+                        .iter()
+                        .any(|error| error.contains("max_body_size must be greater than 0")));
                 }
                 _ => panic!("Expected ValidationError, got {:?}", err),
             }

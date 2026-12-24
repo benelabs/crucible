@@ -7,6 +7,43 @@
     <meta name="theme-color" content="#1f6feb" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Crucible Dashboard</title>
+
+    <!--
+      Security headers via meta tags.
+      NOTE: HTTP response headers (set at CDN/server level) are preferred in
+      production. These meta equivalents provide defence-in-depth for static
+      hosting environments that cannot set arbitrary response headers.
+
+      CSP allows:
+        - Scripts from same origin only (hashed inline script below is explicitly allowed)
+        - Styles from same origin
+        - Connections to same origin, Stellar RPC, and common wallet extension origins
+        - No framing (frame-ancestors is not honoured via meta; use the X-Frame-Options header)
+      Add new external origins here when new integrations are introduced.
+    -->
+    <meta http-equiv="Content-Security-Policy"
+      content="
+        default-src 'self';
+        script-src 'self' 'unsafe-inline';
+        style-src 'self' 'unsafe-inline';
+        connect-src 'self'
+          wss://soroban-rpc.mainnet.stellar.org
+          https://soroban-rpc.mainnet.stellar.org
+          https://horizon.stellar.org
+          https://horizon-testnet.stellar.org;
+        img-src 'self' data:;
+        font-src 'self';
+        object-src 'none';
+        base-uri 'self';
+        form-action 'self';
+      " />
+
+    <!-- Prevent MIME-type sniffing -->
+    <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+
+    <!-- Restrict referrer to same-origin only -->
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+
     <script>
       /* Runs before first paint to avoid a flash of the wrong theme. Mirrors
          applyTheme() in src/components/theme.ts — keep the two in sync. */

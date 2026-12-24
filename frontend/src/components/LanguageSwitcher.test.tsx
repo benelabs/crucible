@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/i18n';
 import { LanguageSwitcher, SUPPORTED_LANGUAGES } from './LanguageSwitcher';
@@ -137,5 +137,79 @@ describe('LanguageSwitcher – fallback handling', () => {
     expect(i18n.t('app.title')).not.toBe('');
     expect(i18n.t('app.nav.dashboard')).not.toBe('');
     expect(i18n.t('wallet.connect')).not.toBe('');
+  });
+});
+
+describe('LanguageSwitcher – rendered translations', () => {
+  it('updates the rendered aria-label text when the language changes', async () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <LanguageSwitcher />
+      </I18nextProvider>
+    );
+
+    expect(screen.getByRole('combobox')).toHaveAttribute('aria-label', 'Language');
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'es' } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox')).toHaveAttribute('aria-label', 'Idioma');
+    });
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('es');
+  });
+});
+
+describe('LanguageSwitcher – persistence across i18n re-initialisation', () => {
+  /** Re-evaluates the i18n module so detection runs again, as on a fresh page load. */
+  const reinitialiseI18n = async () => {
+    vi.resetModules();
+    const fresh = await import('../i18n/i18n');
+    return fresh.default;
+  };
+
+  it('stores the selected language in localStorage', async () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <LanguageSwitcher />
+      </I18nextProvider>
+    );
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'pt' } });
+
+    await waitFor(() => {
+      expect(localStorage.getItem('i18nextLng')).toBe('pt');
+    });
+  });
+
+  it('restores the selected language after i18n is re-initialised', async () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <LanguageSwitcher />
+      </I18nextProvider>
+    );
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'ja' } });
+    await waitFor(() => expect(localStorage.getItem('i18nextLng')).toBe('ja'));
+
+    const fresh = await reinitialiseI18n();
+
+    await waitFor(() => {
+      expect(fresh.language.substring(0, 2)).toBe('ja');
+    });
+    expect(fresh.t('app.language')).not.toBe('Language');
+  });
+
+  it('renders the restored language in a re-mounted switcher', async () => {
+    localStorage.setItem('i18nextLng', 'zh');
+
+    const fresh = await reinitialiseI18n();
+    render(
+      <I18nextProvider i18n={fresh}>
+        <LanguageSwitcher />
+      </I18nextProvider>
+    );
+
+    await waitFor(() => {
+      expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('zh');
+    });
   });
 });

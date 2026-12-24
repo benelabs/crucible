@@ -28,56 +28,6 @@ async fn setup_test_env() -> (PgPool, RedisClient) {
     )
     .expect("Failed to connect to Redis");
 
-    // Setup schema
-    sqlx::query("CREATE TYPE IF NOT EXISTS user_role AS ENUM ('admin', 'user', 'guest')")
-        .execute(&db)
-        .await
-        .ok();
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS users (
-            id SERIAL PRIMARY KEY,
-            address TEXT UNIQUE NOT NULL,
-            role user_role NOT NULL DEFAULT 'guest',
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-        )
-        "#,
-    )
-    .execute(&db)
-    .await
-    .ok();
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS permissions (
-            id SERIAL PRIMARY KEY,
-            resource TEXT NOT NULL,
-            action TEXT NOT NULL,
-            description TEXT,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(resource, action)
-        )
-        "#,
-    )
-    .execute(&db)
-    .await
-    .ok();
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS user_permissions (
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
-            granted_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (user_id, permission_id)
-        )
-        "#,
-    )
-    .execute(&db)
-    .await
-    .ok();
-
     (db, redis)
 }
 

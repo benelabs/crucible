@@ -1,0 +1,5 @@
+error: `#[contract_client]` requires `contract = Type`
+ --> tests/ui/fail-derive-fixture-client-missing.rs:7:5
+  |
+7 |     #[contract_client]
+  |     ^^^^^^^^^^^^^^^^^^

@@ -1,6 +1,7 @@
 //! API TEST CLIENT APPROACH: Option A — builder pattern per request
 //! Rationale: Standardizing fixture creation ensures test independence and clean dependency injection.
 
+use crate::api::middleware::permissions::Role;
 use crate::test_utils::client::ApiTestClient;
 use axum::Router;
 use sqlx::{PgPool, Row};
@@ -15,49 +16,42 @@ pub struct Fixtures {
 /// Optional overrides to apply when seeding a user.
 #[derive(Default)]
 pub struct UserOverrides {
-    pub email: Option<String>,
-    pub password: Option<String>,
-    pub is_admin: Option<bool>,
+    pub address: Option<String>,
+    pub role: Option<Role>,
 }
 
 /// Represents a seeded user in the database.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct User {
-    pub id: Uuid,
-    pub email: String,
-    pub is_admin: bool,
+    pub id: i32,
+    pub address: String,
+    pub role: Role,
 }
 
 /// Inserts a test user into the database and returns the populated struct.
 pub async fn seed_user(pool: &PgPool, overrides: Option<UserOverrides>) -> User {
     let ov = overrides.unwrap_or_default();
-    let id = Uuid::new_v4();
-    let email = ov
-        .email
-        .unwrap_or_else(|| format!("test-{}@example.com", id));
-    let password = ov.password.unwrap_or_else(|| "password123".to_string());
-    let is_admin = ov.is_admin.unwrap_or(false);
-
-    // Note: Assuming a standard Users table schema exists. Adjust if different.
+    let address = ov
+        .address
+        .unwrap_or_else(|| format!("test-user-{}", Uuid::new_v4()));
+    let role = ov.role.unwrap_or(Role::User);
     let row = sqlx::query(
         r#"
-        INSERT INTO users (id, email, password_hash, is_admin)
-        VALUES ($1, $2, $3, $4)
-        RETURNING id, email, is_admin
+        INSERT INTO users (address, role)
+        VALUES ($1, $2)
+        RETURNING id, address, role
         "#,
     )
-    .bind(id)
-    .bind(&email)
-    .bind(&password)
-    .bind(is_admin)
+    .bind(&address)
+    .bind(role)
     .fetch_one(pool)
     .await
     .expect("Failed to seed user");
 
     User {
         id: row.get("id"),
-        email: row.get("email"),
-        is_admin: row.get("is_admin"),
+        address: row.get("address"),
+        role: row.get("role"),
     }
 }
 
@@ -76,7 +70,7 @@ pub async fn seed_authenticated_client(app: Router, pool: &PgPool) -> (ApiTestCl
 /// Note: With the isolated schema strategy, truncation is rarely necessary, but
 /// provided here for completeness if running within a shared schema context.
 pub async fn cleanup(pool: &PgPool) {
-    sqlx::query("TRUNCATE TABLE users, jobs, contracts CASCADE;")
+    sqlx::query("TRUNCATE TABLE users, contracts CASCADE;")
         .execute(pool)
         .await
         .expect("Failed to cleanup database tables");

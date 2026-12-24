@@ -125,60 +125,63 @@ use syn::{parse_macro_input, Data, DeriveInput, Error, Fields, Meta};
 /// ```
 #[proc_macro_attribute]
 pub fn fixture(args: TokenStream, input: TokenStream) -> TokenStream {
-    let args2 = proc_macro2::TokenStream::from(args);
-    let requires = match parse_fixture_args(args2) {
-        Ok(requires) => requires,
+    let mut ast = match syn::parse::<DeriveInput>(input) {
+        Ok(ast) => ast,
         Err(err) => return err.to_compile_error().into(),
     };
 
-    let mut ast = parse_macro_input!(input as DeriveInput);
+    let args2 = proc_macro2::TokenStream::from(args);
+    let requires = match parse_fixture_args(args2) {
+        Ok(requires) => requires,
+        Err(err) => return item_with_error(ast, err),
+    };
 
     // Only structs are supported.
     if !matches!(ast.data, Data::Struct(_)) {
-        return Error::new_spanned(&ast.ident, "#[fixture] can only be applied to structs")
-            .to_compile_error()
-            .into();
+        let err = Error::new_spanned(&ast.ident, "#[fixture] can only be applied to structs");
+        return item_with_error(ast, err);
     }
 
-    let ident = &ast.ident;
+    let ident = ast.ident.clone();
 
     // A fixture that requires itself is a cycle of length one, which is
     // detectable from this item alone.
     for dependency in &requires {
-        if dependency.is_ident(ident) || *ident == normalize_path_name(dependency) {
-            return Error::new_spanned(
+        if dependency.is_ident(&ident) || ident == normalize_path_name(dependency) {
+            let err = Error::new_spanned(
                 dependency,
                 format!(
                     "circular fixture dependency: `{ident}` requires itself\n\
                      note: a fixture cannot appear in its own `requires` list"
                 ),
-            )
-            .to_compile_error()
-            .into();
+            );
+            return item_with_error(ast, err);
         }
     }
 
     if let Some(duplicate) = first_duplicate(&requires) {
-        return Error::new_spanned(
+        let err = Error::new_spanned(
             duplicate,
             format!(
                 "duplicate fixture dependency: `{}` is required more than once",
                 normalize_path_name(duplicate)
             ),
-        )
-        .to_compile_error()
-        .into();
+        );
+        return item_with_error(ast, err);
     }
 
-    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
-
     // Add #[derive(Debug)] if the user has not already derived it.
-    if !has_derive(&ast.attrs, "Debug") {
+    let has_debug = match has_derive(&ast.attrs, "Debug") {
+        Ok(has_debug) => has_debug,
+        Err(err) => return item_with_error(ast, err),
+    };
+    if !has_debug {
         let debug_attr: syn::Attribute = syn::parse_quote!(#[derive(Debug)]);
         ast.attrs.push(debug_attr);
     }
 
-    let dependency_graph = dependency_graph_impl(ident, &ast.generics, &requires);
+    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
+    let dependency_graph = dependency_graph_impl(&ident, &ast.generics, &requires);
 
     let expanded = quote! {
         #ast
@@ -202,6 +205,15 @@ pub fn fixture(args: TokenStream, input: TokenStream) -> TokenStream {
     };
 
     expanded.into()
+}
+
+fn item_with_error(item: DeriveInput, err: Error) -> TokenStream {
+    let compile_error = err.to_compile_error();
+    quote! {
+        #item
+        #compile_error
+    }
+    .into()
 }
 
 /// Parses the `#[fixture]` argument list.
@@ -421,17 +433,26 @@ fn dependency_graph_impl(
 }
 
 /// Returns `true` if any `#[derive(...)]` attribute in `attrs` lists the given `name`.
-fn has_derive(attrs: &[syn::Attribute], name: &str) -> bool {
-    attrs.iter().any(|attr| {
+fn has_derive(attrs: &[syn::Attribute], name: &str) -> Result<bool, Error> {
+    let mut found = false;
+    for attr in attrs {
         if !attr.path().is_ident("derive") {
-            return false;
+            continue;
         }
-        attr.parse_args_with(
+        let paths = attr.parse_args_with(
             syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-        )
-        .map(|paths| paths.iter().any(|p| p.is_ident(name)))
-        .unwrap_or(false)
-    })
+        )?;
+        if paths.is_empty() {
+            return Err(Error::new_spanned(
+                attr,
+                "derive attribute must name at least one macro",
+            ));
+        }
+        if paths.iter().any(|path| path.is_ident(name)) {
+            found = true;
+        }
+    }
+    Ok(found)
 }
 
 /// Derive macro for generating typed contract client wrappers in test fixtures.
@@ -443,8 +464,8 @@ fn has_derive(attrs: &[syn::Attribute], name: &str) -> bool {
 ///
 /// # Requirements
 ///
-/// The struct must have an `env: MockEnv` field. The macro will auto-derive
-/// `Debug` if not already present.
+/// The struct must have an `env: MockEnv` field. Derive `Debug` separately if
+/// its fields support it; generated contract clients may not implement `Debug`.
 ///
 /// # Example
 ///
@@ -465,30 +486,18 @@ fn has_derive(attrs: &[syn::Attribute], name: &str) -> bool {
 #[proc_macro_derive(Fixture, attributes(contract_client))]
 pub fn fixture_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    expand_fixture_derive(input).into()
+    match expand_fixture_derive(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
 }
 
-fn expand_fixture_derive(input: DeriveInput) -> proc_macro2::TokenStream {
+fn expand_fixture_derive(input: DeriveInput) -> Result<proc_macro2::TokenStream, Error> {
     let name = input.ident.clone();
 
-    let mut has_debug = false;
-    for attr in &input.attrs {
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-            ).map(|paths| {
-                if paths.iter().any(|p| p.is_ident("Debug")) {
-                    has_debug = true;
-                }
-            });
-        }
-    }
-
-    let mut ast = input;
-    if !has_debug {
-        let debug_attr: syn::Attribute = syn::parse_quote!(#[derive(Debug)]);
-        ast.attrs.push(debug_attr);
-    }
+    // Validate derive-list syntax rather than silently treating parse failures
+    // as if `Debug` were absent.
+    let _has_debug = has_derive(&input.attrs, "Debug")?;
 
     let mut contract_types = Vec::new();
     let mut field_bindings = Vec::new();
@@ -498,83 +507,109 @@ fn expand_fixture_derive(input: DeriveInput) -> proc_macro2::TokenStream {
     // binding cannot accidentally shadow or collide with the macro injection.
     let env_ident = syn::Ident::new("__crucible_env", proc_macro2::Span::mixed_site());
 
-    if let Data::Struct(data) = &ast.data {
-        if let Fields::Named(fields) = &data.fields {
-            for field in &fields.named {
-                let field_name = field.ident.as_ref().unwrap();
-                let field_ty = &field.ty;
+    let Data::Struct(data) = &input.data else {
+        return Err(Error::new_spanned(
+            &name,
+            "#[derive(Fixture)] can only be applied to structs",
+        ));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(Error::new_spanned(
+            &name,
+            "#[derive(Fixture)] requires a struct with named fields",
+        ));
+    };
 
-                if field_name == "env" {
-                    has_env = true;
-                    continue;
-                }
+    for field in &fields.named {
+        let field_name = field.ident.as_ref().expect("named struct field");
+        let field_ty = &field.ty;
 
-                let mut is_contract_client = false;
-                let mut contract_ty = None;
+        if field_name == "env" {
+            has_env = true;
+            continue;
+        }
 
-                for attr in &field.attrs {
-                    if attr.path().is_ident("contract_client") {
-                        is_contract_client = true;
-                        let meta = attr.parse_args_with(
-                            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
-                        );
-                        if let Ok(metas) = meta {
-                            for m in metas {
-                                // `#[contract_client(contract = T)]` parses as a
-                                // name-value pair whose value is an expression, so
-                                // the type is reached through `Expr::Path`. The bare
-                                // `#[contract_client(contract)]` form is also
-                                // tolerated and handled by the `Meta::Path` arm.
-                                match &m {
-                                    Meta::NameValue(nv) if nv.path.is_ident("contract") => {
-                                        if let syn::Expr::Path(expr) = &nv.value {
-                                            contract_ty = Some(expr.path.clone());
-                                        }
-                                    }
-                                    Meta::Path(path) if !path.is_ident("contract") => {
-                                        contract_ty = Some(path.clone());
-                                    }
-                                    _ => {}
-                                }
-                            }
+        let mut contract_ty = None;
+        for attr in &field.attrs {
+            if !attr.path().is_ident("contract_client") {
+                continue;
+            }
+
+            let mut found_contract = false;
+            let metas = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )?;
+            for meta in metas {
+                match meta {
+                    Meta::NameValue(name_value) if name_value.path.is_ident("contract") => {
+                        if contract_ty.is_some() {
+                            return Err(Error::new_spanned(
+                                name_value,
+                                "duplicate `contract` argument in `#[contract_client]`",
+                            ));
                         }
-
+                        let contract_path = match name_value.value {
+                            syn::Expr::Path(expr_path) => expr_path.path,
+                            other => {
+                                return Err(Error::new_spanned(
+                                    other,
+                                    "`contract` must be a type path, e.g. `contract = MyContract`",
+                                ));
+                            }
+                        };
+                        contract_ty = Some(contract_path);
+                        found_contract = true;
                     }
-                }
-
-                if is_contract_client {
-                    if let Some(ct) = contract_ty {
-                        contract_types.push(ct.clone());
-                        field_bindings.push(quote! {
-                            let #field_name = <#field_ty>::new(
-                                #env_ident.inner(),
-                                &#env_ident.contract_id::<#ct>()
-                            );
-                        });
-                        field_inits.push(quote! { #field_name, });
+                    other => {
+                        return Err(Error::new_spanned(
+                            other,
+                            "expected `contract = Type` in `#[contract_client(...)]`",
+                        ));
                     }
-                } else {
-                    field_bindings.push(quote! {
-                        let #field_name = ::core::default::Default::default();
-                    });
-                    field_inits.push(quote! { #field_name, });
                 }
             }
+
+            if !found_contract {
+                return Err(Error::new_spanned(
+                    attr,
+                    "`#[contract_client]` requires `contract = Type`",
+                ));
+            }
+        }
+
+        if let Some(contract_ty) = contract_ty {
+            contract_types.push(contract_ty.clone());
+            field_bindings.push(quote! {
+                let #field_name = <#field_ty>::new(
+                    #env_ident.inner(),
+                    &#env_ident.contract_id::<#contract_ty>()
+                );
+            });
+            field_inits.push(quote! { #field_name, });
+        } else {
+            field_bindings.push(quote! {
+                let #field_name = ::core::default::Default::default();
+            });
+            field_inits.push(quote! { #field_name, });
         }
     }
 
     if !has_env {
-        return syn::Error::new_spanned(name, "#[derive(Fixture)] requires an `env: MockEnv` field")
-            .to_compile_error();
+        return Err(Error::new_spanned(
+            name,
+            "#[derive(Fixture)] requires an `env: MockEnv` field",
+        ));
     }
 
-    let with_contracts = contract_types.iter().map(|ty| quote! { .with_contract::<#ty>() });
+    let with_contracts = contract_types
+        .iter()
+        .map(|ty| quote! { .with_contract::<#ty>() });
     let env_init = quote! { ::crucible::MockEnv::builder() #(#with_contracts)* .build() };
 
     // A derive macro only *adds* items; re-emitting the struct would define it
     // twice. `Debug` likewise cannot be injected from a derive, so the field
     // walk below reads the original input rather than a rewritten copy.
-    quote! {
+    Ok(quote! {
         impl #name {
             /// Creates a new instance with all fields initialized.
             ///
@@ -592,7 +627,7 @@ fn expand_fixture_derive(input: DeriveInput) -> proc_macro2::TokenStream {
                 }
             }
         }
-    }
+    })
 }
 
 /// Turns a function into a property-based fuzz test.
@@ -886,7 +921,7 @@ mod tests {
             }
         };
 
-        let generated = expand_fixture_derive(input).to_string();
+        let generated = expand_fixture_derive(input).unwrap().to_string();
 
         // Must qualify MockEnv as ::crucible::MockEnv
         assert!(
@@ -928,6 +963,15 @@ mod tests {
     /// about combined diagnostic notes must inspect the compiler rendering.
     fn diagnostics(err: &Error) -> String {
         err.to_compile_error().to_string()
+    }
+
+    #[test]
+    fn malformed_derive_attribute_is_reported() {
+        let attr: syn::Attribute = syn::parse_quote!(#[derive(Fixture + Debug)]);
+        assert!(has_derive(&[attr], "Debug").is_err());
+
+        let empty: syn::Attribute = syn::parse_quote!(#[derive()]);
+        assert!(has_derive(&[empty], "Debug").is_err());
     }
 
     #[test]
@@ -1070,4 +1114,3 @@ mod tests {
         );
     }
 }
-

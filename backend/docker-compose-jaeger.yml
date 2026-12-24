@@ -58,11 +58,12 @@ services:
       POSTGRES_DB: crucible
       POSTGRES_USER: crucible
       POSTGRES_PASSWORD: crucible_dev_password
+      APP_DB_PASSWORD: crucible_app_secret
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     networks:
       - crucible-network
     healthcheck:
@@ -71,6 +72,21 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+      args:
+        RUST_VERSION: 1.78
+    entrypoint: ["./migrate"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://crucible:crucible_dev_password@postgres:5432/crucible
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - crucible-network
 
   # Redis cache (if not already running)
   redis:

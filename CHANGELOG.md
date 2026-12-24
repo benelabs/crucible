@@ -1,3 +1,9 @@
+## [1.46.1](https://github.com/benelabs/crucible/compare/v1.46.0...v1.46.1) (2026-12-24)
+
+### Bug Fixes
+
+* **frontend:** service worker, auth handling, CSP headers, and RSC dashboard error state ([#1586](https://github.com/benelabs/crucible/issues/1586)) ([0fdda31](https://github.com/benelabs/crucible/commit/0fdda31f3086a0e67a3e8d0bd38c50ce8898d0eb)), closes [#1407](https://github.com/benelabs/crucible/issues/1407) [#1425](https://github.com/benelabs/crucible/issues/1425) [#1411](https://github.com/benelabs/crucible/issues/1411) [#1412](https://github.com/benelabs/crucible/issues/1412)
+
 ## [1.46.0](https://github.com/benelabs/crucible/compare/v1.45.0...v1.46.0) (2026-12-24)
 
 ### Features

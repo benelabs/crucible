@@ -1,3 +1,9 @@
+## [1.47.0](https://github.com/benelabs/crucible/compare/v1.46.1...v1.47.0) (2026-12-24)
+
+### Features
+
+* **frontend:** WS validation, offline storage hardening, typed API client, i18n fix ([#1585](https://github.com/benelabs/crucible/issues/1585)) ([79b87ef](https://github.com/benelabs/crucible/commit/79b87ef26345696a58a3a918b8bd43480935fac5)), closes [#1410](https://github.com/benelabs/crucible/issues/1410) [#1409](https://github.com/benelabs/crucible/issues/1409) [#1406](https://github.com/benelabs/crucible/issues/1406) [#1408](https://github.com/benelabs/crucible/issues/1408)
+
 ## [1.46.1](https://github.com/benelabs/crucible/compare/v1.46.0...v1.46.1) (2026-12-24)
 
 ### Bug Fixes

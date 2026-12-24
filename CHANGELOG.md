@@ -1,3 +1,9 @@
+## [1.48.0](https://github.com/benelabs/crucible/compare/v1.47.0...v1.48.0) (2026-12-24)
+
+### Features
+
+* **frontend:** harden analysis errors, onboarding, feed ([#1421](https://github.com/benelabs/crucible/issues/1421)-[#1424](https://github.com/benelabs/crucible/issues/1424)) ([#1583](https://github.com/benelabs/crucible/issues/1583)) ([7d39aad](https://github.com/benelabs/crucible/commit/7d39aadddcd81df3c7116d07291df89f2fa34252))
+
 ## [1.47.0](https://github.com/benelabs/crucible/compare/v1.46.1...v1.47.0) (2026-12-24)
 
 ### Features

@@ -7,10 +7,11 @@
 //!    after [`STRICT_FROM_VERSION`]; earlier migrations are already applied in
 //!    production and are only held to the legacy zero-downtime rules.
 //! 2. Integration tests that apply every migration to a real Postgres
-//!    (`DATABASE_URL`) in a throwaway database and assert on the resulting
+//!    (`MIGRATION_DATABASE_URL`, or `DATABASE_URL` as a fallback) in a
+//!    throwaway database and assert on the resulting
 //!    schema, representative queries and the main contract lookup plan.
 //!
-//! The database tests are skipped when `DATABASE_URL` is unset unless
+//! The database tests are skipped when both database URLs are unset unless
 //! `REQUIRE_MIGRATION_DB=1`, which CI sets so they can never be skipped there.
 
 use std::path::{Path, PathBuf};
@@ -426,13 +427,19 @@ impl MigratedDb {
     /// Returns `None` (skip) when no database is configured, unless
     /// `REQUIRE_MIGRATION_DB=1`, in which case it panics.
     async fn create() -> Option<Self> {
-        let url = match std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty()) {
+        let url = std::env::var("MIGRATION_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .ok()
+            .filter(|u| !u.is_empty());
+        let url = match url {
             Some(u) => u,
             None => {
                 if std::env::var("REQUIRE_MIGRATION_DB").as_deref() == Ok("1") {
-                    panic!("REQUIRE_MIGRATION_DB=1 but DATABASE_URL is not set");
+                    panic!(
+                        "REQUIRE_MIGRATION_DB=1 but MIGRATION_DATABASE_URL and DATABASE_URL are not set"
+                    );
                 }
-                eprintln!("skipping: DATABASE_URL not set");
+                eprintln!("skipping: migration database URL not set");
                 return None;
             }
         };
@@ -440,14 +447,14 @@ impl MigratedDb {
         let name = format!("crucible_migtest_{}", uuid::Uuid::new_v4().simple());
         let mut admin = PgConnection::connect(&url)
             .await
-            .expect("connect to DATABASE_URL");
+            .expect("connect to migration database URL");
         sqlx::query(&format!("CREATE DATABASE \"{name}\""))
             .execute(&mut admin)
             .await
             .expect("create throwaway database");
 
         let opts = PgConnectOptions::from_str(&url)
-            .expect("parse DATABASE_URL")
+            .expect("parse migration database URL")
             .database(&name);
         let pool = PgPoolOptions::new()
             .max_connections(2)
@@ -499,6 +506,106 @@ async fn all_migrations_apply_and_are_recorded() {
 
     // Re-running is a no-op: the migrator is idempotent against its own history.
     sqlx::migrate!("./migrations").run(&db.pool).await.unwrap();
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn fresh_database_contains_the_complete_application_schema() {
+    let Some(db) = MigratedDb::create().await else {
+        return;
+    };
+
+    let expected: std::collections::BTreeSet<String> = [
+        "audit_logs",
+        "backups",
+        "build_errors",
+        "build_metrics",
+        "build_request_dedup",
+        "cache_metrics",
+        "contract_audit_logs",
+        "contract_benchmark_baselines",
+        "contract_benchmark_runs",
+        "contract_call_logs",
+        "contract_daily_rollups",
+        "contract_deployments",
+        "contract_events",
+        "contract_hourly_rollups",
+        "contract_storage_optimizations",
+        "contract_test_cases",
+        "contract_test_runs",
+        "contract_versions",
+        "contracts",
+        "deployments",
+        "feature_flags",
+        "indexed_ledger_headers",
+        "job_runs",
+        "multi_network_deployments",
+        "permissions",
+        "test_coverage",
+        "transactions",
+        "user_permissions",
+        "users",
+    ]
+    .into_iter()
+    .map(|table| table.to_string())
+    .collect();
+    let actual: std::collections::BTreeSet<String> = sqlx::query_scalar(
+        "SELECT table_name FROM information_schema.tables \
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
+           AND table_name <> '_sqlx_migrations'",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+
+    assert_eq!(actual, expected, "migrations must create the full schema");
+
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT enumlabel::text FROM pg_enum \
+         WHERE enumtypid = 'user_role'::regtype ORDER BY enumsortorder",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        roles,
+        vec![
+            "admin".to_string(),
+            "user".to_string(),
+            "guest".to_string(),
+            "developer".to_string(),
+            "auditor".to_string(),
+            "viewer".to_string(),
+        ]
+    );
+
+    let runtime_indexes: std::collections::BTreeSet<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes \
+         WHERE schemaname = 'public' AND indexname IN ( \
+           'idx_cache_metrics_namespace_time', \
+           'idx_cache_metrics_operation_time', \
+           'idx_indexed_ledger_headers_hash', \
+           'idx_backups_created_at' \
+         )",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    let expected_runtime_indexes: std::collections::BTreeSet<String> = [
+        "idx_backups_created_at",
+        "idx_cache_metrics_namespace_time",
+        "idx_cache_metrics_operation_time",
+        "idx_indexed_ledger_headers_hash",
+    ]
+    .into_iter()
+    .map(|index| index.to_string())
+    .collect();
+    assert_eq!(runtime_indexes, expected_runtime_indexes);
 
     db.cleanup().await;
 }

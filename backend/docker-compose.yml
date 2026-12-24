@@ -4,6 +4,7 @@
 #
 # Services:
 #   - app:      Rust/Axum HTTP backend (port 8080)
+#   - migrate:  One-shot privileged SQLx migration runner
 #   - postgres: PostgreSQL 16 database (port 5432)
 #   - redis:    Redis 7 cache & job queue (port 6379)
 #
@@ -31,6 +32,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-crucible}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crucible_secret}
       POSTGRES_DB: ${POSTGRES_DB:-crucible_db}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-crucible_app_secret}
       # Performance tuning for development
       POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
     ports:
@@ -106,6 +108,23 @@ services:
   # ---------------------------------------------------------------------------
   # Crucible Backend — Rust/Axum Application
   # ---------------------------------------------------------------------------
+  migrate:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+      args:
+        RUST_VERSION: ${RUST_VERSION:-1.78}
+    entrypoint: ["./migrate"]
+    container_name: crucible-migrate
+    restart: "no"
+    environment:
+      MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-crucible}:${POSTGRES_PASSWORD:-crucible_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - crucible-network
+
   app:
     build:
       context: ..
@@ -126,6 +145,7 @@ services:
       # APP_DATABASE__URL (see config/mod.rs) since development.toml no longer embeds one.
       DATABASE_URL: postgres://${POSTGRES_USER:-crucible}:${POSTGRES_PASSWORD:-crucible_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
       APP_DATABASE__URL: postgres://${POSTGRES_USER:-crucible}:${POSTGRES_PASSWORD:-crucible_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
+      DATABASE_URL: postgres://crucible_app:${APP_DB_PASSWORD:-crucible_app_secret}@postgres:5432/${POSTGRES_DB:-crucible_db}
       DATABASE_MAX_CONNECTIONS: ${DATABASE_MAX_CONNECTIONS:-10}
       DATABASE_MIN_CONNECTIONS: ${DATABASE_MIN_CONNECTIONS:-2}
       DATABASE_CONNECT_TIMEOUT: ${DATABASE_CONNECT_TIMEOUT:-30}
@@ -146,6 +166,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 15s

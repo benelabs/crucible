@@ -1,6 +1,4 @@
--- Initial migration placeholder
--- Actual schema is bootstrapped via scripts/init-db.sql for Docker.
--- This file exists so `sqlx migrate run` succeeds in non-Docker environments.
+-- Schema is owned by ordered SQLx migrations and applied by the migrate binary.
 --
 -- To create new migrations:
 --   sqlx migrate add <name>

@@ -24,8 +24,9 @@ use uuid::Uuid;
 /// Returns AppError if database creation, connection, or migration fails
 pub async fn setup_test_db() -> Result<(PgPool, String), AppError> {
     // Get the base database URL from environment
-    let database_url =
-        env::var("DATABASE_URL").expect("DATABASE_URL must be set for test database setup");
+    let database_url = env::var("MIGRATION_DATABASE_URL")
+        .or_else(|_| env::var("DATABASE_URL"))
+        .expect("MIGRATION_DATABASE_URL or DATABASE_URL must be set for test database setup");
 
     // Parse the URL to extract connection details
     let mut url = url::Url::parse(&database_url)?;
@@ -84,8 +85,9 @@ pub async fn teardown_test_db(pool: PgPool, db_name: &str) -> Result<(), AppErro
     pool.close().await;
 
     // Extract connection details to connect to admin database from the environment
-    let db_url =
-        env::var("DATABASE_URL").expect("DATABASE_URL must be set for test database teardown");
+    let db_url = env::var("MIGRATION_DATABASE_URL")
+        .or_else(|_| env::var("DATABASE_URL"))
+        .expect("MIGRATION_DATABASE_URL or DATABASE_URL must be set for test database teardown");
     let mut url = url::Url::parse(&db_url)?;
 
     // Switch to admin database

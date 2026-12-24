@@ -64,5 +64,7 @@ proptest! {
         let actual_remaining = client.balance_of(&treasury_id, &token_addr);
         prop_assert_eq!(actual_remaining, expected_remaining);
         prop_assert!(actual_remaining >= 0);
+        prop_assert_eq!(sac.balance(&treasury_id), expected_remaining);
+        prop_assert_eq!(sac.balance(&admin1), withdraw_amount);
     }
 }

@@ -1,3 +1,33 @@
+## [1.46.1](https://github.com/benelabs/crucible/compare/v1.46.0...v1.46.1) (2026-12-24)
+
+### Bug Fixes
+
+* **frontend:** service worker, auth handling, CSP headers, and RSC dashboard error state ([#1586](https://github.com/benelabs/crucible/issues/1586)) ([0fdda31](https://github.com/benelabs/crucible/commit/0fdda31f3086a0e67a3e8d0bd38c50ce8898d0eb)), closes [#1407](https://github.com/benelabs/crucible/issues/1407) [#1425](https://github.com/benelabs/crucible/issues/1425) [#1411](https://github.com/benelabs/crucible/issues/1411) [#1412](https://github.com/benelabs/crucible/issues/1412)
+
+## [1.46.0](https://github.com/benelabs/crucible/compare/v1.45.0...v1.46.0) (2026-12-24)
+
+### Features
+
+* **frontend:** tablist nav, lazy tabs, typed state ([#1595](https://github.com/benelabs/crucible/issues/1595)) ([5ebbd7b](https://github.com/benelabs/crucible/commit/5ebbd7b371047d0c1ce8b33d26bd25382ecee56d))
+
+## [1.45.0](https://github.com/benelabs/crucible/compare/v1.44.2...v1.45.0) (2026-12-23)
+
+### Features
+
+* **frontend:** explorer fallback, e2e, CI and panel states ([#1584](https://github.com/benelabs/crucible/issues/1584)) ([7b5ba4c](https://github.com/benelabs/crucible/commit/7b5ba4cbe35974342a32ef002c0f0cdbb4ce1349))
+
+## [1.44.2](https://github.com/benelabs/crucible/compare/v1.44.1...v1.44.2) (2026-12-23)
+
+### Bug Fixes
+
+* **frontend:** break connect/subscription dependency cycle in useWebSocketEventStream ([#1596](https://github.com/benelabs/crucible/issues/1596)) ([67e225c](https://github.com/benelabs/crucible/commit/67e225c7e66991c8eef20645ea13c6271c599744))
+
+## [1.44.1](https://github.com/benelabs/crucible/compare/v1.44.0...v1.44.1) (2026-12-22)
+
+### Bug Fixes
+
+* **frontend:** replace random gas estimates with deterministic API data ([#1597](https://github.com/benelabs/crucible/issues/1597)) ([774df7a](https://github.com/benelabs/crucible/commit/774df7a096986fefd893f2881ed03c622871159d))
+
 ## [1.44.0](https://github.com/benelabs/crucible/compare/v1.43.0...v1.44.0) (2026-12-19)
 
 ### Features

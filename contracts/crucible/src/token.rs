@@ -11,8 +11,8 @@
 //!
 //! Methods such as [`MockToken::mint`], [`MockToken::transfer`],
 //! [`MockToken::balance`], [`MockToken::approve`], [`MockToken::clawback`],
-//! and friends handle `mock_all_auths()` automatically and cover the most
-//! common testing patterns. Prefer them — they keep test code concise and
+//! and friends temporarily mock authorization for each operation and clear
+//! the bypass before returning. Prefer them — they keep test code concise and
 //! focused on business logic rather than SDK plumbing.
 //!
 //! ## Raw-client escape hatches (use when the helpers aren't enough)
@@ -33,7 +33,7 @@
 //!
 //! [`MockEnv`]: crate::env::MockEnv
 
-use crate::env::MockEnv;
+use crate::env::{MockAuthGuard, MockEnv};
 use soroban_sdk::{
     token::{StellarAssetClient, TokenClient},
     Address, Env,
@@ -300,17 +300,16 @@ impl MockToken {
     ///
     /// Prefer the high-level helpers ([`mint`](Self::mint),
     /// [`transfer`](Self::transfer), [`balance`](Self::balance), etc.) for
-    /// everyday token operations — they call `mock_all_auths()` for you and
-    /// keep tests concise.
+    /// everyday token operations — they scope `mock_all_auths()` to each
+    /// operation and keep tests concise.
     ///
     /// Reach for `token_client()` when:
     ///
     /// * You need a SEP-41 method that `MockToken` does not expose directly
     ///   (e.g. `decimals()`, `name()`, `symbol()`).
-    /// * You want **explicit** auth control — the helpers always call
-    ///   `mock_all_auths`, so they cannot test that an unauthorised call
-    ///   actually reverts. With the raw client you decide when (or whether)
-    ///   to mock auth.
+    /// * You want **explicit** auth control — raw client calls do not mock
+    ///   authorization, so you can test that unauthorised calls actually
+    ///   revert after a high-level helper returns.
     ///
     /// # Example
     ///
@@ -412,8 +411,7 @@ impl MockToken {
     /// token.mint(&alice, 1_000_000);
     /// ```
     pub fn mint(&self, to: &Address, amount: i128) {
-        // Enable mock auth for this operation
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = StellarAssetClient::new(&self.env, &self.address);
         client.mint(to, &amount);
         // Classic/SAC rule: balances created while clawback is enabled inherit
@@ -475,7 +473,7 @@ impl MockToken {
     /// * `from` - The address to burn tokens from
     /// * `amount` - The amount of tokens to burn (in smallest units)
     pub fn burn(&self, from: &Address, amount: i128) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = TokenClient::new(&self.env, &self.address);
         client.burn(from, &amount);
     }
@@ -518,7 +516,7 @@ impl MockToken {
     /// * `amount` - The amount to approve (in smallest units)
     /// * `expiry_ledger` - The ledger number at which the approval expires
     pub fn approve(&self, from: &Address, spender: &Address, amount: i128, expiry_ledger: u32) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = TokenClient::new(&self.env, &self.address);
         client.approve(from, spender, &amount, &expiry_ledger);
     }
@@ -531,7 +529,7 @@ impl MockToken {
     /// * `to` - The recipient's address
     /// * `amount` - The amount to transfer (in smallest units)
     pub fn transfer(&self, from: &Address, to: &Address, amount: i128) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = TokenClient::new(&self.env, &self.address);
         client.transfer(from, to, &amount);
     }
@@ -545,9 +543,10 @@ impl MockToken {
     /// * `to` - The recipient's address.
     /// * `amount` - The amount to transfer (in smallest units).
     ///
-    /// This method mocks all auths so the spender can act without explicit auth signatures.
+    /// Authorization is mocked only for this operation, so the spender can act
+    /// without explicit auth signatures.
     pub fn transfer_from(&self, spender: &Address, from: &Address, to: &Address, amount: i128) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = TokenClient::new(&self.env, &self.address);
         client.transfer_from(spender, from, to, &amount);
     }
@@ -558,7 +557,7 @@ impl MockToken {
     ///
     /// * `new_admin` - The address of the new admin
     pub fn set_admin(&self, new_admin: &Address) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         let client = StellarAssetClient::new(&self.env, &self.address);
         client.set_admin(new_admin);
         *self.admin.borrow_mut() = new_admin.clone();
@@ -585,19 +584,9 @@ impl MockToken {
     /// * `from` - The address to claw back tokens from
     /// * `amount` - The amount to claw back (in smallest units)
     pub fn clawback(&self, from: &Address, amount: i128) {
-        assert!(
-            self.is_clawback_enabled(),
-            "AUTH_CLAWBACK_ENABLED_FLAG is not set on issuer"
-        );
-        assert!(
-            self.is_trustline_clawbackable(from),
-            "trustline is not clawbackable"
-        );
-        assert!(amount >= 0, "Clawback amount cannot be negative");
-        // Simulate clawback via burn: the test SAC cannot set issuer clawback flags.
-        self.env.mock_all_auths();
-        let client = TokenClient::new(&self.env, &self.address);
-        client.burn(from, &amount);
+        let _auth_guard = MockAuthGuard::new(&self.env);
+        let client = StellarAssetClient::new(&self.env, &self.address);
+        client.clawback(from, &amount);
     }
 
     /// Claws back all tokens from an account (admin operation).
@@ -1189,7 +1178,9 @@ mod tests {
         assert_eq!(client.decimals(), token.decimals());
     }
 
-    /// Transfer without auth should revert when auths are cleared.
+    /// `token_client()` gives explicit auth control. High-level helpers mock
+    /// authorization only while their operation runs, so raw client calls
+    /// after a helper returns still exercise the SDK's auth checks.
     #[test]
     fn test_raw_token_client_transfer_without_auth_reverts() {
         extern crate std;
@@ -1204,14 +1195,74 @@ mod tests {
         let alice = env.account("alice");
         let bob = env.account("bob");
 
+        // Fund alice via the high-level helper, which scopes its auth bypass.
         token.mint(&alice.address(), 1_000);
         env.inner().set_auths(&[]);
 
         let client = token.token_client();
-        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let transfer_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             client.transfer(&alice.address(), &bob.address(), &500_i128);
         }));
-        assert!(result.is_err());
+        assert!(
+            transfer_result.is_err(),
+            "raw transfer must require auth after the mint helper returns"
+        );
+    }
+
+    #[test]
+    fn test_raw_asset_client_mint_without_auth_reverts_after_helper() {
+        extern crate std;
+        use std::panic;
+
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::from(0))
+            .build();
+        let token = MockToken::new(&env, "TKN", 7);
+        let alice = env.account("alice");
+
+        token.mint(&alice.address(), 1_000);
+
+        let mint_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            token.asset_client().mint(&alice.address(), &500_i128);
+        }));
+        assert!(
+            mint_result.is_err(),
+            "raw mint must require auth after the mint helper returns"
+        );
+    }
+
+    #[test]
+    fn test_mock_token_clears_auth_when_helper_panics() {
+        extern crate std;
+        use std::panic;
+
+        let env = MockEnv::builder()
+            .with_account("alice", Stroops::from(0))
+            .with_account("bob", Stroops::from(0))
+            .build();
+        let token = MockToken::new(&env, "TKN", 7);
+        let alice = env.account("alice");
+        let bob = env.account("bob");
+
+        token.mint(&alice.address(), 1_000);
+
+        let clawback_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            token.clawback(&alice.address(), 1);
+        }));
+        assert!(
+            clawback_result.is_err(),
+            "clawback should panic when the SAC does not have clawback enabled"
+        );
+
+        let transfer_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            token
+                .token_client()
+                .transfer(&alice.address(), &bob.address(), &1_i128);
+        }));
+        assert!(
+            transfer_result.is_err(),
+            "auth bypass must be cleared while unwinding a token helper"
+        );
     }
 
     // ── Escape-hatch: raw StellarAssetClient ─────────────────────────────────
@@ -1517,13 +1568,13 @@ impl MockStellarAsset {
     ///
     /// Once enabled, the issuer can clawback tokens from any account.
     pub fn enable_clawback(&self) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         *self.clawback_enabled.borrow_mut() = true;
     }
 
     /// Disables clawback for this asset.
     pub fn disable_clawback(&self) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         *self.clawback_enabled.borrow_mut() = false;
     }
 
@@ -1532,7 +1583,7 @@ impl MockStellarAsset {
     /// Only the issuer can mint tokens.
     pub fn mint(&self, to: &Address, amount: i128) {
         assert!(amount >= 0, "Mint amount cannot be negative");
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
 
         let mut balances = self.balances.borrow_mut();
         let current = *balances.get(to).unwrap_or(&0);
@@ -1547,7 +1598,7 @@ impl MockStellarAsset {
     /// If the account has insufficient balance, this is a no-op.
     pub fn burn(&self, from: &Address, amount: i128) {
         assert!(amount >= 0, "Burn amount cannot be negative");
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
 
         let mut balances = self.balances.borrow_mut();
         let current = *balances.get(from).unwrap_or(&0);
@@ -1568,7 +1619,7 @@ impl MockStellarAsset {
     /// If the asset has clawback enabled, the issuer can also clawback.
     pub fn transfer(&self, from: &Address, to: &Address, amount: i128) {
         assert!(amount >= 0, "Transfer amount cannot be negative");
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
 
         let trustlines = self.trustlines.borrow();
         let from_authorized = *trustlines.get(from).unwrap_or(&false);
@@ -1612,11 +1663,7 @@ impl MockStellarAsset {
             self.clawback_enabled(),
             "Clawback is not enabled for this asset"
         );
-        assert!(
-            *self.trustline_clawback.borrow().get(from).unwrap_or(&false),
-            "trustline is not clawbackable"
-        );
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
 
         let mut balances = self.balances.borrow_mut();
         let current = *balances.get(from).unwrap_or(&0);
@@ -1631,7 +1678,7 @@ impl MockStellarAsset {
     /// This emulates the SEP-41 `authorize` call. When clawback is enabled on
     /// the issuer, the trustline is also marked clawbackable.
     pub fn authorize(&self, account: &Address) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         self.trustlines.borrow_mut().insert(account.clone(), true);
         if self.clawback_enabled() {
             self.trustline_clawback
@@ -1644,7 +1691,7 @@ impl MockStellarAsset {
     ///
     /// This emulates the SEP-41 `deauthorize` call.
     pub fn deauthorize(&self, account: &Address) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         self.trustlines.borrow_mut().insert(account.clone(), false);
     }
 
@@ -1657,13 +1704,13 @@ impl MockStellarAsset {
     ///
     /// A frozen account cannot send or receive tokens.
     pub fn freeze(&self, account: &Address) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         self.frozen.borrow_mut().insert(account.clone(), true);
     }
 
     /// Unfreezes the specified account.
     pub fn unfreeze(&self, account: &Address) {
-        self.env.mock_all_auths();
+        let _auth_guard = MockAuthGuard::new(&self.env);
         self.frozen.borrow_mut().insert(account.clone(), false);
     }
 

@@ -5,10 +5,15 @@
 //! tests without booting a database, Redis connection, or HTTP listener.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    http::StatusCode,
     middleware,
-    routing::{get, post, put},
+    middleware::Next,
+    response::Response,
+    routing::{get, post},
     Router,
 };
 use redis::Client as RedisClient;
@@ -22,7 +27,9 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     api::handlers::{
-        admin, alerts, contracts as contract_handlers, coverage, dashboard,
+        admin, alerts,
+        auth::{self as auth_handlers, AuthState},
+        contracts as contract_handlers, coverage, dashboard,
         dashboard::get_dashboard, deploy_health, errors, profiling, sandbox, stellar,
         ws::ws_dashboard_handler,
     },
@@ -31,9 +38,11 @@ use crate::{
         content_type::require_json_content_type,
         idempotency::idempotency_middleware,
         logging::logging_middleware,
+        maintenance::{maintenance_mode_middleware, MaintenanceState},
         openapi_validator::{
             openapi_response_validation_middleware, OpenApiResponseValidator, OpenApiValidationMode,
         },
+        rate_limit::{rate_limit_middleware, TokenBucketRateLimiter},
         request_id::request_id_middleware,
     },
     app_state::ApplicationStates,
@@ -55,6 +64,9 @@ use crate::{
         dashboard::get_batch_contract_stats,
         audit::list_audit_reports,
         audit::get_audit_report,
+        auth_handlers::get_jwks,
+        auth_handlers::revoke_token,
+        auth_handlers::rotate_keys,
     ),
     components(schemas(
         profiling::MetricsReport,
@@ -67,12 +79,17 @@ use crate::{
         dashboard::BatchContractStatsResponse,
         audit::AuditEventRecord,
         audit::AuditEventRequest,
+        auth_handlers::JwksResponse,
+        auth_handlers::JwkKey,
+        auth_handlers::RevokeTokenRequest,
+        auth_handlers::JwtKeyPair,
         crate::api::errors::ErrorResponse,
     )),
     tags(
         (name = "profiling", description = "Performance and health monitoring endpoints"),
         (name = "dashboard", description = "Dashboard metrics and analytics endpoints"),
         (name = "alerts", description = "Alert ingestion endpoints"),
+        (name = "auth", description = "JWKS distribution and token revocation endpoints"),
     )
 )]
 struct ApiDoc;
@@ -91,6 +108,7 @@ pub fn build_router(
     redis_client: RedisClient,
     sandbox_service: Arc<ContractSandboxService>,
     config: &AppConfig,
+    auth_state: AuthState,
 ) -> Router {
     let ApplicationStates {
         profiling: profiling_state,
@@ -110,6 +128,7 @@ pub fn build_router(
         redis_client.clone(),
     )));
     stellar::init_faucet_pool_with_redis(redis_client.clone());
+    TokenBucketRateLimiter::init_global(Some(redis_client.clone()));
     let deploy_health_state = Arc::new(deploy_health::DeployHealthState::new(
         db_pool.clone(),
         redis_client.clone(),
@@ -168,9 +187,19 @@ pub fn build_router(
 
     let cors = build_cors_layer(config);
 
+    let maintenance_state = MaintenanceState {
+        redis: redis_client.clone(),
+    };
+
     Router::new()
         .route("/", get(|| async { "Crucible Backend API" }))
-        .route("/metrics", get(profiling::get_prometheus_metrics))
+        .route(
+            "/metrics",
+            get(profiling::get_prometheus_metrics).route_layer(middleware::from_fn_with_state(
+                admin_auth_state.clone(),
+                require_admin_auth,
+            )),
+        )
         .route("/.well-known/stellar.toml", get(stellar::get_stellar_toml))
         .route("/api/stellar/faucet", post(stellar::fund_testnet_account))
         .route(
@@ -185,6 +214,14 @@ pub fn build_router(
                     "/api/v1/jobs/dlq/replay",
                     post(crate::workers::retry::handle_dlq_replay),
                 )
+                // Replaying dead-letter-queue jobs is an operational action,
+                // not something any caller should be able to trigger just
+                // by knowing the path — it previously relied on obscurity
+                // alone.
+                .route_layer(middleware::from_fn_with_state(
+                    admin_auth_state.clone(),
+                    require_admin_auth,
+                ))
                 .with_state(dlq_coordinator),
         )
         .merge(
@@ -192,7 +229,7 @@ pub fn build_router(
                 .route("/api/config", get(handle_get_config))
                 .route("/api/config/reload", post(handle_reload))
                 .route_layer(middleware::from_fn_with_state(
-                    admin_auth_state,
+                    admin_auth_state.clone(),
                     require_admin_auth,
                 ))
                 .with_state(config_manager),
@@ -216,7 +253,15 @@ pub fn build_router(
                         >| async move { profiling::get_health(state).await },
                     ),
                 )
-                .route("/prometheus", get(profiling::get_prometheus_metrics))
+                .route(
+                    "/prometheus",
+                    get(profiling::get_prometheus_metrics).route_layer(
+                        middleware::from_fn_with_state(
+                            admin_auth_state.clone(),
+                            require_admin_auth,
+                        ),
+                    ),
+                )
                 .route(
                     "/status",
                     get(
@@ -278,11 +323,29 @@ pub fn build_router(
                 )
                 .with_state(dashboard_state.clone()),
         )
-        .nest("/api/v1/audit", audit::routes(audit_service))
+        .nest(
+            "/api/v1/audit",
+            audit::routes(audit_service).route_layer(middleware::from_fn_with_state(
+                admin_auth_state,
+                require_admin_auth,
+            )),
+        )
         .nest("/api/v1/metrics", crate::services::metrics::router())
+        .nest("/api/v1/audit", audit::routes(audit_service))
+        .nest(
+            "/api/v1/metrics",
+            crate::services::metrics::router().route_layer(middleware::from_fn_with_state(
+                admin_auth_state.clone(),
+                require_admin_auth,
+            )),
+        )
         .nest("/api/v1/contracts", contracts_router)
         .route("/api/v1/networks", get(contract_handlers::get_networks))
         .nest("/api/v1/admin", admin_router)
+        .nest(
+            "/api/v1/auth",
+            auth_handlers::routes(auth_state, admin_auth_state.clone()),
+        )
         .nest(
             "/api/v1/errors",
             errors::error_analytics_routes(db_pool, redis_client),
@@ -338,6 +401,7 @@ pub fn build_router(
             get(get_dashboard).with_state(dashboard_state),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .fallback(crate::api::errors::api_fallback)
         .layer(middleware::from_fn_with_state(
             openapi_validator,
             openapi_response_validation_middleware,
@@ -350,7 +414,35 @@ pub fn build_router(
         .layer(middleware::from_fn(require_json_content_type))
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
+        // Rate limiting runs right after CORS (the outermost layer) and
+        // before tracing/content-type/logging/OpenAPI validation, so a
+        // flooding or credential-stuffing client is rejected as cheaply as
+        // possible, before any of that per-request work happens.
+        .layer(middleware::from_fn(rate_limit_middleware))
         .layer(cors)
+        .layer(middleware::from_fn_with_state(
+            Duration::from_millis(config.server.request_timeout_ms),
+            request_timeout_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(config.server.max_body_size))
+}
+
+async fn request_timeout_middleware(
+    State(timeout): State<Duration>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match tokio::time::timeout(timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => crate::api::errors::make_error_response(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_timeout",
+            "The request exceeded the configured time limit",
+        ),
+    }
+            maintenance_state,
+            maintenance_mode_middleware,
+        ))
         .fallback(crate::api::errors::api_fallback)
 }
 
@@ -462,6 +554,12 @@ mod tests {
             test_redis_client(),
             Arc::new(ContractSandboxService::default()),
             &config,
+            AuthState {
+                key_manager: Arc::new(auth_handlers::jwt::JwtKeyManager::new()),
+                blocklist: Arc::new(auth_handlers::TokenBlocklistService::new(Arc::new(
+                    test_redis_client(),
+                ))),
+            },
         )
     }
 
@@ -482,6 +580,87 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn build_router_returns_json_for_unknown_api_paths() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert!(response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json"));
+    }
+
+    #[tokio::test]
+    async fn build_router_returns_html_for_unknown_non_api_paths() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert!(response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+    }
+
+    #[tokio::test]
+    async fn request_timeout_middleware_returns_request_timeout() {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    "completed"
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                Duration::from_millis(10),
+                request_timeout_middleware,
+            ));
+
+        let response = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn default_body_limit_rejects_oversized_requests() {
+        let app = Router::new()
+            .route("/", post(|_: String| async { "completed" }))
+            .layer(DefaultBodyLimit::max(4));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/")
+                    .body(Body::from("12345"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

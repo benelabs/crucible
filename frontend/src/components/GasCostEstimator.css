@@ -283,6 +283,18 @@
   text-shadow: none;
 }
 
+.result-value-empty {
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.chart-empty-note {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  margin: 0 0 8px;
+}
+
 .chart-title {
   margin: 0 0 20px;
   font-size: 1.05rem;

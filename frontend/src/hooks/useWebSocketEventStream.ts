@@ -53,6 +53,11 @@ export const useWebSocketEventStream = (
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const isPausedRef = useRef(false);
+  const subscribedContractsRef = useRef<string[]>(subscribedContracts);
+
+  useEffect(() => {
+    subscribedContractsRef.current = subscribedContracts;
+  }, [subscribedContracts]);
 
   const clearEvents = useCallback(() => {
     setEvents([]);
@@ -115,8 +120,9 @@ export const useWebSocketEventStream = (
         reconnectAttemptsRef.current = 0;
         setError(null);
 
-        // Send pending subscriptions
-        subscribedContracts.forEach((contractId) => {
+        // Send pending subscriptions (read from a ref so this callback never
+        // changes identity when the subscription list changes)
+        subscribedContractsRef.current.forEach((contractId) => {
           ws.send(JSON.stringify({ action: 'subscribe', contractId }));
         });
       };
@@ -169,7 +175,7 @@ export const useWebSocketEventStream = (
       setError(err instanceof Error ? err.message : 'Failed to establish WebSocket connection');
       setConnectionStatus('disconnected');
     }
-  }, [webSocketUrl, autoReconnect, reconnectIntervalMs, maxReconnectAttempts, subscribedContracts]);
+  }, [webSocketUrl, autoReconnect, reconnectIntervalMs, maxReconnectAttempts]);
 
   const pause = useCallback(() => {
     isPausedRef.current = true;

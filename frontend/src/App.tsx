@@ -7,6 +7,8 @@ import { AdminRouteGuard, type PortalUser } from './components/AdminRouteGuard';
 import { lazyTab } from './components/lazyTab';
 import { TabErrorBoundary } from './components/TabErrorBoundary';
 import { ThemeToggle } from './components/ThemeToggle';
+import { DeploymentStatusWidget, type DeploymentStatus } from './components/DeploymentStatusWidget';
+import { AsyncStatus } from './components/AsyncStatus';
 import { ServiceErrorNotice } from './components/ServiceErrorNotice';
 import { failureFromNetworkError, failureFromResponse, type ServiceFailure } from './serviceFailure';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
@@ -190,6 +192,7 @@ function App() {
   const [compileCode, setCompileCode] = useState(`// Paste Soroban smart contract source here\nuse soroban_sdk::{contract, contractimpl, Env};\n\n#[contract]\npub struct IncrementContract;\n\n#[contractimpl]\nimpl IncrementContract {\n    pub fn increment(env: Env) -> u32 {\n        let mut count: u32 = env.storage().instance().get(&"count").unwrap_or(0);\n        count += 1;\n        env.storage().instance().set(&"count", &count);\n        count\n    }\n}`);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<any>(null);
+  const deploymentStatus: DeploymentStatus = compiling ? 'loading' : compileResult?.status === 'success' ? 'success' : compileResult?.status === 'failed' ? 'failure' : 'idle';
   const [compileError, setCompileError] = useState<ServiceFailure | null>(null);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
 
@@ -568,9 +571,11 @@ function App() {
                   {compile.kind === 'loading' ? <RefreshCw size={15} className="spin" /> : <Terminal size={15} />}
                   {compile.kind === 'loading' ? 'Compiling contract...' : 'Compile Source'}
                 </button>
+                <AsyncStatus loading={compiling} label="Compiling contract…" />
               </div>
 
               <div className="terminal-side glass-panel" data-testid="compiler-result">
+                <DeploymentStatusWidget status={deploymentStatus} message={compileResult?.logs} />
                 <h3>Build Output Logs</h3>
                 {compileError && (
                   <ServiceErrorNotice title="Compilation request failed" failure={compileError} testId="compiler-error" />
@@ -655,6 +660,7 @@ function App() {
                   {analyze.kind === 'loading' ? <RefreshCw size={15} className="spin" /> : <ShieldAlert size={15} />}
                   {analyze.kind === 'loading' ? 'Analyzing package manifest...' : 'Audit Manifest'}
                 </button>
+                <AsyncStatus loading={analyzing} label="Analyzing manifest…" />
               </div>
 
               <div className="analysis-results-side glass-panel" data-testid="analyzer-result">

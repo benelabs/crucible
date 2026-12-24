@@ -8,9 +8,11 @@ import {
   Area,
   AreaChart,
 } from 'recharts';
+import { Zap, Activity, Cpu, Shield, ArrowRight, Download } from 'lucide-react';
 import { Zap, Activity, Cpu, Shield, ArrowRight } from 'lucide-react';
 import { useDemoMode } from '../hooks/useDemoMode';
 import './GasCostEstimator.css';
+import { downloadCsv, toCsv } from '../utils/csvExport';
 
 export type ComplexityRisk = 'Low' | 'Medium' | 'High';
 
@@ -212,6 +214,16 @@ export const GasCostEstimator: React.FC<GasCostEstimatorProps> = ({
 
   const isSampleData = demoMode || dataSource === 'sample';
 
+  const exportCostReport = () => downloadCsv('crucible-cost-report.csv', toCsv(
+    chartData.map(({ time, cost, projected }) => ({
+      contract: contract.name,
+      time,
+      historicalCost: cost,
+      projectedCost: Math.round(projected),
+    })),
+    ['contract', 'time', 'historicalCost', 'projectedCost'],
+  ));
+
   return (
     <div className="gas-estimator-container">
       <div className="gas-estimator-header">
@@ -301,6 +313,9 @@ export const GasCostEstimator: React.FC<GasCostEstimatorProps> = ({
             <div className="result-header">
               <Cpu className="result-icon" />
               <h3>Estimated Execution Cost</h3>
+              <button type="button" className="action-btn" onClick={exportCostReport} data-testid="export-cost-csv">
+                <Download size={15} /> Export CSV
+              </button>
               <span className="data-source-badge" data-testid="data-source-badge">
                 {isSampleData ? 'Sample Data' : `${dataSource.toUpperCase()} Estimate`}
               </span>

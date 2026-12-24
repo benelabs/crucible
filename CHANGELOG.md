@@ -1,3 +1,9 @@
+## [1.49.0](https://github.com/benelabs/crucible/compare/v1.48.0...v1.49.0) (2026-12-24)
+
+### Features
+
+* harden production-ready dashboard workflows ([#1581](https://github.com/benelabs/crucible/issues/1581)) ([e724858](https://github.com/benelabs/crucible/commit/e724858d5d57b42b5ec80bb68c2062648ddd4a29))
+
 ## [1.48.0](https://github.com/benelabs/crucible/compare/v1.47.0...v1.48.0) (2026-12-24)
 
 ### Features

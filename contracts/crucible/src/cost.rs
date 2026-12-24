@@ -541,4 +541,37 @@ mod tests {
 
         let _ = std::fs::remove_file(snap_path);
     }
+
+    #[cfg(feature = "snapshots")]
+    #[test]
+    fn test_per_test_snapshot_tolerance_override_allows_custom_thresholds() {
+        let unique = format!(
+            "tolerance_override_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
+        let snap_path = std::path::PathBuf::from(&manifest_dir)
+            .join("test_snapshots")
+            .join("cost")
+            .join(format!("{unique}.json"));
+
+        // Seed baseline snapshot: 1000 instructions, 1000 memory_bytes
+        CostReport::new(1000, 1000).assert_snapshot(&unique);
+
+        // 15% instruction increase + 10% memory increase exceeds default 5%
+        let drifted = CostReport::new(1150, 1100);
+        let default_res = std::panic::catch_unwind(|| drifted.assert_snapshot(&unique));
+        assert!(default_res.is_err(), "default 5% tolerance should reject 15% drift");
+
+        // Per-test override (20% instructions, 12% memory) permits it and restores default afterward
+        with_cost_snapshot_tolerance(CostSnapshotTolerance::new(0.20, 0.12), || {
+            drifted.assert_snapshot(&unique);
+        });
+        assert_eq!(current_cost_snapshot_tolerance(), CostSnapshotTolerance::default());
+
+        let _ = std::fs::remove_file(snap_path);
+    }
 }

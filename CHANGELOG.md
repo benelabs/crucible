@@ -1,3 +1,9 @@
+## [1.50.0](https://github.com/benelabs/crucible/compare/v1.49.0...v1.50.0) (2026-12-24)
+
+### Features
+
+* add per-test cost snapshot tolerance overrides, token burn & advance_time coverage, and access-controlled treasury example ([#1513](https://github.com/benelabs/crucible/issues/1513), [#1514](https://github.com/benelabs/crucible/issues/1514), [#1518](https://github.com/benelabs/crucible/issues/1518), [#1533](https://github.com/benelabs/crucible/issues/1533)) ([#1568](https://github.com/benelabs/crucible/issues/1568)) ([a1b0902](https://github.com/benelabs/crucible/commit/a1b0902d55c5aa016fbd42a7dbdb90912dc6937f))
+
 ## [1.49.0](https://github.com/benelabs/crucible/compare/v1.48.0...v1.49.0) (2026-12-24)
 
 ### Features

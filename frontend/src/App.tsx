@@ -4,6 +4,7 @@ import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { EventListenerDashboard } from './components/EventListenerDashboard';
 import { TransactionSimulator } from './components/TransactionSimulator';
 import { GasCostEstimator } from './components/GasCostEstimator';
+import { GasTrendChart } from './components/GasTrendChart';
 import { MultiChainDashboard } from './components/MultiChainDashboard';
 import { ContractAbiExplorer } from './components/ContractAbiExplorer';
 import { DeveloperOnboardingTutorial } from './components/DeveloperOnboardingTutorial';
@@ -19,6 +20,7 @@ import { CommandPalette, type PaletteCommand } from './components/CommandPalette
 import { DemoModeBanner } from './components/DemoModeBanner';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { AsyncLoadingState } from './components/AsyncLoadingState';
+import ErrorBoundary from './components/ErrorBoundary';
 import { DeploymentStatusWidget } from './components/DeploymentStatusWidget';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Terminal, ShieldAlert, Cpu, Globe, Zap, Settings, RefreshCw, BookOpen, Wallet, Activity, Layers, GitBranch } from 'lucide-react';
@@ -361,10 +363,18 @@ function App() {
       <main className="app-main">
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
-        {activeTab === 'simulator' && <TransactionSimulator />}
-        {activeTab === 'metrics' && <GasCostEstimator />}
+        {activeTab === 'simulator' && (
+          <ErrorBoundary name="Transaction simulator">
+            <TransactionSimulator />
+          </ErrorBoundary>
+        )}
+        {activeTab === 'metrics' && <><GasCostEstimator /><GasTrendChart /></>}
         {activeTab === 'multichain' && <MultiChainDashboard />}
-        {activeTab === 'abi' && <ContractAbiExplorer />}
+        {activeTab === 'abi' && (
+          <ErrorBoundary name="ABI explorer">
+            <ContractAbiExplorer />
+          </ErrorBoundary>
+        )}
         {activeTab === 'wallet' && <WalletConnector />}
         {activeTab === 'abiform' && <AbiFormGenerator />}
         {activeTab === 'flowchart' && <ContractFlowchartVisualizer />}

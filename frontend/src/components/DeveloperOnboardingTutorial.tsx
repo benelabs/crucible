@@ -1,6 +1,40 @@
 import React, { useState } from 'react';
-import { Zap, CheckCircle, ChevronRight, ChevronLeft, Rocket, Terminal } from 'lucide-react';
+import { Zap, CheckCircle, ChevronRight, ChevronLeft, Rocket, Terminal, RotateCcw } from 'lucide-react';
+import { clearVersionedSetting, readVersionedSetting, writeVersionedSetting, type VersionedSetting } from '../versionedStorage';
 import './DeveloperOnboardingTutorial.css';
+
+/** Step ids in display order. Must match the `id`s of the steps built in the component. */
+const TUTORIAL_STEP_IDS = ['welcome', 'compiler', 'gas', 'complete'] as const;
+
+interface TutorialProgress {
+  activeStepIndex: number;
+  completedSteps: string[];
+}
+
+const DEFAULT_PROGRESS: TutorialProgress = { activeStepIndex: 0, completedSteps: [] };
+
+const isTutorialProgress = (value: unknown): value is TutorialProgress => {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<TutorialProgress>;
+  const indexIsValid =
+    Number.isInteger(candidate.activeStepIndex) &&
+    (candidate.activeStepIndex as number) >= 0 &&
+    (candidate.activeStepIndex as number) < TUTORIAL_STEP_IDS.length;
+  const completedAreValid =
+    Array.isArray(candidate.completedSteps) &&
+    candidate.completedSteps.every((id) => typeof id === 'string' && (TUTORIAL_STEP_IDS as readonly string[]).includes(id));
+  return indexIsValid && completedAreValid;
+};
+
+/** Bump `version` whenever the stored shape changes; older records then fall back to step one. */
+const TUTORIAL_PROGRESS_SETTING: VersionedSetting<TutorialProgress> = {
+  key: 'crucible.onboarding.progress',
+  version: 1,
+  fallback: DEFAULT_PROGRESS,
+  isValid: isTutorialProgress,
+};
 
 interface Step {
   id: string;
@@ -11,8 +45,20 @@ interface Step {
 }
 
 export const DeveloperOnboardingTutorial: React.FC = () => {
-  const [activeStepIndex, setActiveStepIndex] = useState(0);
-  const [completedSteps, setCompletedSteps] = useState<string[]>([]);
+  const [progress, setProgress] = useState<TutorialProgress>(() => readVersionedSetting(TUTORIAL_PROGRESS_SETTING));
+  const [confirmingRestart, setConfirmingRestart] = useState(false);
+  const { activeStepIndex, completedSteps } = progress;
+
+  const saveProgress = (next: TutorialProgress) => {
+    writeVersionedSetting(TUTORIAL_PROGRESS_SETTING, next);
+    setProgress(next);
+  };
+
+  const restartTutorial = () => {
+    clearVersionedSetting(TUTORIAL_PROGRESS_SETTING);
+    setProgress(DEFAULT_PROGRESS);
+    setConfirmingRestart(false);
+  };
 
   const steps: Step[] = [
     {
@@ -124,18 +170,21 @@ impl HelloContract {
     }
   ];
 
+  const markActiveStepCompleted = (): string[] => {
+    const activeId = steps[activeStepIndex].id;
+    return completedSteps.includes(activeId) ? completedSteps : [...completedSteps, activeId];
+  };
+
   const handleNext = () => {
-    if (!completedSteps.includes(steps[activeStepIndex].id)) {
-      setCompletedSteps([...completedSteps, steps[activeStepIndex].id]);
-    }
-    if (activeStepIndex < steps.length - 1) {
-      setActiveStepIndex(activeStepIndex + 1);
-    }
+    saveProgress({
+      activeStepIndex: Math.min(activeStepIndex + 1, steps.length - 1),
+      completedSteps: activeStepIndex < steps.length - 1 ? markActiveStepCompleted() : completedSteps,
+    });
   };
 
   const handlePrev = () => {
     if (activeStepIndex > 0) {
-      setActiveStepIndex(activeStepIndex - 1);
+      saveProgress({ ...progress, activeStepIndex: activeStepIndex - 1 });
     }
   };
 
@@ -144,8 +193,36 @@ impl HelloContract {
   return (
     <div className="tutorial-container container-panel" data-testid="onboarding-tutorial">
       <div className="tutorial-header">
-        <h2>Developer Onboarding</h2>
-        <p>Master the Crucible toolchain in minutes</p>
+        <div>
+          <h2>Developer Onboarding</h2>
+          <p>Master the Crucible toolchain in minutes</p>
+        </div>
+        {!confirmingRestart ? (
+          <button
+            type="button"
+            className="nav-btn btn-restart"
+            onClick={() => setConfirmingRestart(true)}
+            data-testid="restart-tutorial"
+          >
+            <RotateCcw size={16} />
+            Restart tutorial
+          </button>
+        ) : (
+          <div
+            className="tutorial-restart-confirm"
+            role="alertdialog"
+            aria-labelledby="restart-confirm-text"
+            data-testid="restart-confirm"
+          >
+            <p id="restart-confirm-text">Restart the tutorial? Your saved progress will be cleared.</p>
+            <button type="button" className="nav-btn btn-restart-confirm" onClick={restartTutorial} data-testid="restart-confirm-yes">
+              Confirm restart
+            </button>
+            <button type="button" className="nav-btn btn-restart-cancel" onClick={() => setConfirmingRestart(false)} data-testid="restart-confirm-no">
+              Cancel
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="tutorial-content">
@@ -158,7 +235,7 @@ impl HelloContract {
               <div 
                 key={step.id} 
                 className={`step-item ${isActive ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
-                onClick={() => setActiveStepIndex(index)}
+                onClick={() => saveProgress({ ...progress, activeStepIndex: index })}
                 data-testid={`step-${step.id}`}
               >
                 <div className="step-icon-wrapper">
@@ -200,7 +277,7 @@ impl HelloContract {
                 className="nav-btn btn-complete"
                 onClick={() => {
                   if (!completedSteps.includes(activeStep.id)) {
-                    setCompletedSteps([...completedSteps, activeStep.id]);
+                    saveProgress({ ...progress, completedSteps: [...completedSteps, activeStep.id] });
                   }
                 }}
               >

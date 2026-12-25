@@ -124,6 +124,23 @@
   box-shadow: 0 0 15px rgba(139, 92, 246, 0.15);
 }
 
+.tab-btn:focus-visible {
+  outline: 2px solid #c084fc;
+  outline-offset: 2px;
+}
+
+.tab-loading,
+.tab-error {
+  padding: 24px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.tab-error h3 {
+  color: #e2e8f0;
+  margin-bottom: 8px;
+}
+
 .admin-route-denied,
 .contract-docs {
   margin: 24px auto;
@@ -602,6 +619,57 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.async-status,
+.deployment-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: #94a3b8;
+  font-size: 0.82rem;
+}
+
+.deployment-status {
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+}
+
+.deployment-status--success { color: #34d399; border-color: rgba(52, 211, 153, 0.35); }
+.deployment-status--failure,
+.async-status-error { color: #f87171; border-color: rgba(248, 113, 113, 0.35); }
+.deployment-status--loading { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
+.deployment-status small { display: block; margin-top: 2px; color: #94a3b8; }
+.service-error-notice {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid #ef4444;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+}
+
+.service-error-notice strong {
+  display: block;
+  color: #fca5a5;
+}
+
+.service-error-notice__status {
+  display: inline-block;
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.service-error-notice p {
+  margin: 0.35rem 0 0;
+  word-break: break-word;
+}
 /* Loading, empty and error states for the compiler and dependency analyzer panels */
 .panel-status {
   color: #f3f4f6;

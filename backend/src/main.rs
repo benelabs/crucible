@@ -24,14 +24,6 @@ use anyhow::Context;
 use apalis::prelude::*;
 use apalis_redis::RedisStorage;
 use futures_util::FutureExt;
-use axum::{
-    body::Body,
-    middleware,
-    routing::{get, post},
-    Router,
-};
-use backend::api::handlers::dashboard::get_dashboard;
-use backend::api::handlers::ws::ws_dashboard_handler;
 use utoipa::OpenApi;
 
 use backend::{
@@ -62,16 +54,6 @@ use hyper_util::{
 use redis::aio::ConnectionManager;
 use redis::Client as RedisClient;
 use tokio::{signal, sync::oneshot};
-use sqlx::PgPool;
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
-    signal,
-    sync::{watch, OwnedSemaphorePermit, Semaphore},
-    task::JoinSet,
-};
-use tokio_util::sync::CancellationToken;
-use tower::ServiceExt;
 
 use tracing::info_span;
 
@@ -256,19 +238,6 @@ async fn run() -> anyhow::Result<()> {
 
     let drain_tracker =
         Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
-    // Load (or seed) persisted JWT signing keys from Postgres so a restart
-    // or another replica converges on the same signing key instead of each
-    // minting its own in-process key and invalidating every issued token
-    // (#1443). This is the highest-risk piece of this change to get right
-    // without a live multi-replica test here — verify with a real restart
-    // and a real second replica before trusting it in production.
-    let key_manager = Arc::new(JwtKeyManager::load_or_init(db_pool.clone()).await?);
-    let auth_state = AuthState {
-        key_manager,
-        blocklist: Arc::new(TokenBlocklistService::new(Arc::new(redis_client.clone()))),
-    };
-
-    let drain_tracker = Arc::new(backend::api::middleware::graceful_shutdown::ShutdownDrainTracker::new());
 
     let app = build_router(
         states,

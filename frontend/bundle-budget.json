@@ -1,0 +1,10 @@
+{
+  "initialJsGzipKiB": 225,
+  "initialCssGzipKiB": 6,
+  "measured": {
+    "initialJsGzipKiB": 216.8,
+    "initialCssGzipKiB": 4.55,
+    "build": "npx vite build, frontend/index.html entry, gzip level 9, measured on upstream/main plus the lazy-tab change"
+  },
+  "increaseRule": "Raising a limit needs a justification in the PR: what grew, why it cannot be lazy-loaded, and the new measured size."
+}

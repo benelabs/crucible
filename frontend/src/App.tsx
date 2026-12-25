@@ -1,5 +1,4 @@
-import { Suspense, useRef, useState, type KeyboardEvent } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DeveloperOnboardingTutorial } from './components/DeveloperOnboardingTutorial';
@@ -45,6 +44,7 @@ const PANEL_ID = 'dashboard-panel';
 const EventListenerDashboard = lazyTab(() => import('./components/EventListenerDashboard'), 'EventListenerDashboard');
 const TransactionSimulator = lazyTab(() => import('./components/TransactionSimulator'), 'TransactionSimulator');
 const GasCostEstimator = lazyTab(() => import('./components/GasCostEstimator'), 'GasCostEstimator');
+const GasTrendChart = lazyTab(() => import('./components/GasTrendChart'), 'GasTrendChart');
 const MultiChainDashboard = lazyTab(() => import('./components/MultiChainDashboard'), 'MultiChainDashboard');
 const ContractAbiExplorer = lazyTab(() => import('./components/ContractAbiExplorer'), 'ContractAbiExplorer');
 const WalletConnector = lazyTab(() => import('./components/WalletConnector'), 'WalletConnector');
@@ -522,7 +522,7 @@ function App() {
         {activeTab === 'tutorial' && <DeveloperOnboardingTutorial />}
         {activeTab === 'events' && <EventListenerDashboard />}
         {activeTab === 'simulator' && <TransactionSimulator />}
-        {activeTab === 'metrics' && <GasCostEstimator />}
+        {activeTab === 'metrics' && <><GasCostEstimator /><GasTrendChart /></>}
         {activeTab === 'multichain' && <MultiChainDashboard />}
         {activeTab === 'abi' && <ContractAbiExplorer />}
         {activeTab === 'wallet' && <WalletConnector />}

@@ -1,3 +1,9 @@
+## [1.50.1](https://github.com/benelabs/crucible/compare/v1.50.0...v1.50.1) (2026-12-27)
+
+### Bug Fixes
+
+* harden Crucible production and contract panels ([#1601](https://github.com/benelabs/crucible/issues/1601)) ([1cab85c](https://github.com/benelabs/crucible/commit/1cab85c8fbfe840731faa9a8fd1fbc0bc11a53e1))
+
 ## [1.50.0](https://github.com/benelabs/crucible/compare/v1.49.0...v1.50.0) (2026-12-24)
 
 ### Features
